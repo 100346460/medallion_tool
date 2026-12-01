@@ -1,0 +1,53 @@
+# Medallion Studio
+
+A lightweight data-modeling workspace for organizing domains and visualizing table relationships across Bronze, Silver standardized, Silver integrated, and Gold layers.
+
+## Run with SQLite
+
+Python 3.9+ is sufficient for the default SQLite setup:
+
+```sh
+python3 server.py
+```
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The app creates `medallion.db` in the project directory and seeds it with example domains. To store the SQLite database elsewhere, set `SQLITE_PATH=/path/to/medallion.db`.
+
+## Run with PostgreSQL
+
+Install the optional PostgreSQL driver and set a connection URL:
+
+```sh
+python3 -m pip install -r requirements.txt
+DATABASE_URL=postgresql://user:password@localhost:5432/medallion python3 server.py
+```
+
+The database user needs permission to create and update the `architecture_state` table. The SQLite and PostgreSQL backends use the same JSON document format, so the modeling experience is identical with either database.
+
+## Model in the UI
+
+- Add and edit data domains, with source-system and description metadata.
+- Use the architecture map to compare every domain across Bronze, Silver standardized, Silver integrated, and Gold, and open a layer directly in its ERD.
+- Switch between Bronze, Silver standardized, Silver integrated, and Gold within each domain.
+- Add and edit tables and columns, mark primary/foreign keys, select source tables and columns, document transformations, save a raw SQL expression per column, and show that SQL on demand in the inspector.
+- Bulk import tables and column details with a CSV: each row specifies a domain and layer, while rows sharing a table name are grouped into that table. Download the header template from **Import CSV**.
+- Connect tables with a cardinality and inspect table details in the side panel. Use **Manage** in the ERD toolbar to review or remove relationships. Relationship table and column pickers search on demand instead of opening potentially large native dropdowns; choose cardinality with a quick-select button.
+- Changes are saved automatically to the configured database.
+- Create named architecture versions to snapshot every domain, layer, ERD table, column, relationship, and table position. Browse the version history and restore a saved snapshot without removing the history.
+
+Versions are stored in the `architecture_versions` database table and are shared by all users of the configured database. Creating a version captures the last successfully saved architecture; restoring one replaces the current working architecture but keeps all saved versions.
+
+Existing architectures that use the original single Silver layer are migrated automatically to **Silver standardized** when the server starts. **Silver integrated** is added as an empty layer.
+
+## Column lineage
+
+For Silver standardized, Silver integrated, and Gold columns, select one or more source tables and columns in the column editor, describe the transformation applied, and optionally enter its raw SQL expression. When SQL is present, **Show SQL** in the ERD inspector reveals it as code; SQL can be hidden again with **Hide SQL**. The app stores and displays this expression but does not execute it. Sources can come from any domain in the current or a preceding layer; source columns can only be selected from the chosen source tables. Self-table references and references to later layers are not allowed. The API validates that every referenced table and column exists before saving, including imported architecture updates.
+
+## Bulk CSV import
+
+Use **Import CSV** in the ERD designer and select a UTF-8 CSV file. The template includes these headers:
+
+```csv
+domain,layer,table_name,table_description,column_name,data_type,column_description,is_primary_key,is_foreign_key,is_nullable,source_tables,source_columns,transformation_applied,transformation_sql
+```
+
+Add one row per column. Repeat the domain, layer, table name, and table description for each column in the same table. `domain` must match an existing domain name. `layer` accepts `bronze`, `silver_standardized`, `silver_integrated`, or `gold`. Key and nullable fields accept `true`/`false`, `yes`/`no`, or `1`/`0`; blank key flags default to false and blank nullable flags default to true. The source and transformation fields are optional; older CSVs without them remain supported. Separate multiple `source_tables` and `source_columns` references with semicolons. Use `domain / layer / table` for each source table and `domain / layer / table / column` for each source column. Every source column must also list its table in `source_tables`. Source references are resolved against existing models and tables in the same import, and must point to a current or preceding layer. `transformation_applied` is free text and `transformation_sql` is a raw SQL expression displayed on demand; the app does not execute this SQL. A table must not already exist in its domain and layer. The import validates the whole file before saving, so invalid data does not partially import.

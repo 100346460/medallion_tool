@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+medallion.db
+medallion.db-journal
+medallion.db-wal
+medallion.db-shm

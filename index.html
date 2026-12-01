@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f6f8">
+    <title>Medallion Studio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="#" aria-label="Medallion Studio home">
+          <span class="brand-mark"><i></i><i></i><i></i></span>
+          <span>medallion<span class="brand-light">studio</span></span>
+        </a>
+        <div class="brand-attribution"><span class="vandelay-mark" aria-hidden="true">V</span><span>Vandelay Industries inc.</span></div>
+        <div class="workspace-label">WORKSPACE</div>
+        <div class="workspace-card">
+          <span class="workspace-icon">M</span>
+          <span><strong>My workspace</strong><small>Data architecture</small></span>
+          <span class="chevron">⌄</span>
+        </div>
+        <div class="section-heading">
+          <span>DATA DOMAINS</span>
+          <button class="icon-button" id="add-domain" title="Add domain" aria-label="Add domain">＋</button>
+        </div>
+        <nav id="domain-list" class="domain-list" aria-label="Data domains"></nav>
+        <div class="sidebar-bottom">
+          <div class="status-dot"></div>
+          <span id="connection-label">Connecting to database…</span>
+          <button class="icon-button help-button" title="About Medallion Studio" aria-label="About">?</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="breadcrumbs"><span>Architecture</span><span class="crumb-separator">/</span><strong id="breadcrumb-domain">Loading…</strong></div>
+          <div class="topbar-actions">
+            <button class="button button-outline" id="show-overview" aria-pressed="false">Architecture map</button>
+            <button class="button button-outline" id="show-designer" aria-pressed="true" hidden>ERD designer</button>
+            <button class="button button-outline version-history-button" id="show-versions">Versions <span id="version-count">0</span></button>
+            <button class="button button-primary" id="create-version">＋ Create version</button>
+            <span class="save-state" id="save-state"><span class="save-dot"></span>All changes saved</span>
+            <button class="avatar" aria-label="User profile">MC</button>
+          </div>
+        </header>
+
+        <div id="designer-view">
+          <section class="page-heading">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-line"></span>DATA MODEL</div>
+              <h1 id="domain-title">Loading architecture</h1>
+              <p id="domain-subtitle">Organize your data models across the medallion layers.</p>
+            </div>
+            <div class="heading-actions">
+              <button class="button button-quiet" id="edit-domain">Edit domain</button>
+              <button class="button button-primary" id="add-table"><span>＋</span> Add table</button>
+            </div>
+          </section>
+
+          <section class="layer-bar" aria-label="Medallion layers">
+            <div class="layer-navigation">
+              <div class="layer-tabs" id="layer-tabs">
+                <button class="layer-tab active" data-layer="bronze"><span class="layer-symbol bronze-symbol">◈</span>Bronze<span class="layer-count" id="count-bronze">0</span></button>
+                <button class="layer-tab" data-layer-group="silver"><span class="layer-symbol silver-symbol">◈</span>Silver<span class="layer-count" id="count-silver">0</span></button>
+                <button class="layer-tab" data-layer="gold"><span class="layer-symbol gold-symbol">◈</span>Gold<span class="layer-count" id="count-gold">0</span></button>
+              </div>
+              <div class="silver-subtabs" id="silver-subtabs" hidden aria-label="Silver sublayers">
+                <button class="silver-subtab" data-layer="silver_standardized">Silver standardized<span class="layer-count" id="count-silver-standardized">0</span></button>
+                <button class="silver-subtab" data-layer="silver_integrated">Silver integrated<span class="layer-count" id="count-silver-integrated">0</span></button>
+              </div>
+            </div>
+            <div class="layer-description" id="layer-description">Raw, unrefined data as ingested from source systems.</div>
+          </section>
+
+          <section class="diagram-toolbar">
+            <div class="diagram-title"><span class="diagram-icon">▦</span><strong>Entity relationship diagram</strong><span class="diagram-divider"></span><span id="diagram-summary">0 tables · 0 relationships</span></div>
+            <div class="toolbar-actions">
+              <button class="button button-outline" id="import-csv" title="Import tables from CSV">⇧ <span>Import CSV</span></button>
+              <button class="button button-outline" id="add-relationship" title="Connect two tables">↗ <span>Relationship</span></button>
+              <button class="button button-outline" id="manage-relationships" title="View or remove relationships" aria-label="Manage relationships">≡ <span>Manage</span><span class="relationship-toolbar-count" id="relationship-count">0</span></button>
+              <button class="button button-outline" id="fit-diagram" title="Fit diagram to view">⌗ <span>Fit view</span></button>
+            </div>
+          </section>
+
+          <div class="work-area">
+            <div class="canvas-wrap">
+              <div class="canvas-grid" id="canvas">
+                <svg class="connections" id="connections" aria-hidden="true"></svg>
+                <div class="empty-state" id="empty-state">
+                  <div class="empty-illustration"><span>◇</span><span>▤</span><span>⌘</span></div>
+                  <h2>This layer is ready for its first model</h2>
+                  <p>Add a table to start mapping the structure of your <span id="empty-layer">bronze</span> data.</p>
+                  <button class="button button-primary" id="empty-add-table">＋ Add your first table</button>
+                </div>
+              </div>
+              <div class="canvas-legend"><span><i class="legend-key pk-key">PK</i>Primary key</span><span><i class="legend-key fk-key">FK</i>Foreign key</span><span><i class="legend-line"></i>Relationship</span></div>
+            </div>
+            <aside class="inspector" id="inspector">
+              <div class="inspector-empty">
+                <div class="inspector-empty-icon">⌖</div>
+                <strong>Select a table</strong>
+                <p>Click a table on the canvas to inspect its columns and properties.</p>
+              </div>
+            </aside>
+          </div>
+        </div>
+        <section id="architecture-view" class="architecture-view" hidden aria-labelledby="architecture-title">
+          <div class="architecture-heading">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-line"></span>ARCHITECTURE MAP</div>
+              <h1 id="architecture-title">Medallion architecture</h1>
+              <p>See how each data domain is organized from source ingestion to business-ready models.</p>
+            </div>
+            <button class="button button-quiet" id="overview-add-domain">＋ Add domain</button>
+          </div>
+          <div class="architecture-summary" id="architecture-summary"></div>
+          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Arrows show Bronze → Silver standardized → Silver integrated → Gold progression within each domain; they do not imply table-level lineage.</div>
+          <div class="architecture-grid-scroll" id="architecture-grid-scroll">
+            <div class="architecture-grid" id="architecture-grid"></div>
+          </div>
+        </section>
+        <footer class="footer"><span>MEDALLION STUDIO <span class="footer-separator">·</span> MODEL DESIGNER</span><span id="footer-source">Local development workspace</span></footer>
+      </main>
+    </div>
+    <div id="modal-root"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>
