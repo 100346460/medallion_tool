@@ -28,11 +28,13 @@ The database user needs permission to create and update the `architecture_state`
 - Add and edit data domains, with source-system and description metadata.
 - Use the architecture map to compare every domain across Bronze, Silver standardized, Silver integrated, and Gold, and open a layer directly in its ERD.
 - Switch between Bronze, Silver standardized, Silver integrated, and Gold within each domain.
+- Toggle **Silver lineage** from either Silver sublayer to explore standardized-to-integrated table references across all domains. Arrows show direct lineage, and selecting a table highlights its connections; use **Back to ERD** to return to the current domain's diagram.
 - Add and edit tables and columns, mark primary/foreign keys, select source tables and columns, document transformations, save a raw SQL expression per column, and show that SQL on demand in the inspector.
 - Bulk import tables and column details with a CSV: each row specifies a domain and layer, while rows sharing a table name are grouped into that table. Download the header template from **Import CSV**.
 - Connect tables with a cardinality and inspect table details in the side panel. Use **Manage** in the ERD toolbar to review or remove relationships. Relationship table and column pickers search on demand instead of opening potentially large native dropdowns; choose cardinality with a quick-select button.
 - Changes are saved automatically to the configured database.
 - Create named architecture versions to snapshot every domain, layer, ERD table, column, relationship, and table position. Browse the version history and restore a saved snapshot without removing the history.
+- Use **Export STTM** to download an Excel workbook for the currently saved architecture, with an overview, source-to-target column mappings, table-only lineage, unmapped target columns, and a table/column catalog. ERD screenshots are not included yet.
 
 Versions are stored in the `architecture_versions` database table and are shared by all users of the configured database. Creating a version captures the last successfully saved architecture; restoring one replaces the current working architecture but keeps all saved versions.
 

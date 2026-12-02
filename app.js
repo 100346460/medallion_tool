@@ -12,7 +12,7 @@ const layerLabels = {
 };
 const layerOrder = ["bronze", "silver_standardized", "silver_integrated", "gold"];
 
-const state = { architecture: null, domainId: null, layer: "bronze", selectedTableId: null, view: "designer", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
+const state = { architecture: null, domainId: null, layer: "bronze", selectedTableId: null, silverFlow: false, silverFlowSelected: null, view: "designer", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
 const $ = (selector, root = document) => root.querySelector(selector);
 const makeId = () => crypto.randomUUID();
 const currentDomain = () => state.architecture.domains.find(domain => domain.id === state.domainId);
@@ -146,6 +146,7 @@ function render() {
   document.querySelectorAll(".silver-subtab").forEach(tab => tab.classList.toggle("active", tab.dataset.layer === state.layer));
   $("#empty-layer").textContent = layerLabels[state.layer].toLowerCase();
   renderDiagram();
+  renderSilverFlow();
   setView(state.view);
 }
 
@@ -248,6 +249,148 @@ function renderDiagram() {
   });
   renderConnections();
   renderInspector();
+}
+
+function silverFlowData() {
+  const standardized = state.architecture.domains.flatMap(domain => domain.layers.silver_standardized.tables.map(table => ({
+    domain,
+    layer: "silver_standardized",
+    table
+  })));
+  const integrated = state.architecture.domains.flatMap(domain => domain.layers.silver_integrated.tables.map(table => ({
+    domain,
+    layer: "silver_integrated",
+    table
+  })));
+  const standardizedByKey = new Map(standardized.map(entry => [JSON.stringify(tableReference(entry)), entry]));
+  const integratedSources = new Map(integrated.map(entry => {
+    const references = new Map();
+    for (const column of entry.table.columns) {
+      for (const reference of [...(column.source_tables ?? []), ...(column.source_columns ?? [])]) {
+        if (reference.layer === "silver_standardized") {
+          const source = standardizedByKey.get(JSON.stringify({
+            domain_id: reference.domain_id,
+            layer: reference.layer,
+            table_id: reference.table_id
+          }));
+          if (source) references.set(JSON.stringify(tableReference(source)), source);
+        }
+      }
+    }
+    return [JSON.stringify(tableReference(entry)), [...references.values()]];
+  }));
+  const standardizedDependents = new Map(standardized.map(entry => [JSON.stringify(tableReference(entry)), []]));
+  for (const [targetKey, sources] of integratedSources) {
+    for (const source of sources) standardizedDependents.get(JSON.stringify(tableReference(source)))?.push(targetKey);
+  }
+  return { standardized, integrated, integratedSources, standardizedDependents };
+}
+
+function renderSilverFlow() {
+  const enabled = state.layer === "silver_standardized" || state.layer === "silver_integrated";
+  if (!enabled) state.silverFlow = false;
+  const toggle = $("#toggle-silver-flow");
+  toggle.hidden = !enabled;
+  toggle.setAttribute("aria-pressed", String(state.silverFlow));
+  toggle.title = state.silverFlow ? "Return to the ERD" : "View Silver table lineage";
+  $("span", toggle).textContent = state.silverFlow ? "Back to ERD" : "Silver lineage";
+  $("#work-area").hidden = state.silverFlow && enabled;
+  $("#silver-flow-view").hidden = !state.silverFlow || !enabled;
+  if (!state.silverFlow || !enabled) return;
+
+  const { standardized, integrated, integratedSources, standardizedDependents } = silverFlowData();
+  const standardizedByKey = new Map(standardized.map(entry => [JSON.stringify(tableReference(entry)), entry]));
+  const integratedByKey = new Map(integrated.map(entry => [JSON.stringify(tableReference(entry)), entry]));
+  const selected = state.silverFlowSelected;
+  const selectedEntry = selected
+    ? (selected.layer === "silver_standardized" ? standardizedByKey : integratedByKey).get(selected.key)
+    : null;
+  const connectedKeys = new Set();
+  if (selectedEntry?.layer === "silver_standardized") {
+    for (const targetKey of standardizedDependents.get(selected.key) ?? []) connectedKeys.add(targetKey);
+  } else if (selectedEntry) {
+    for (const source of integratedSources.get(selected.key) ?? []) connectedKeys.add(JSON.stringify(tableReference(source)));
+  }
+
+  const renderLane = (entries, lane, elementId) => {
+    const container = $(`#${elementId}`);
+    container.innerHTML = state.architecture.domains.map(domain => {
+      const domainEntries = entries.filter(entry => entry.domain.id === domain.id);
+      if (!domainEntries.length) return "";
+      const cards = domainEntries.map(entry => {
+        const key = JSON.stringify(tableReference(entry));
+        const isSelected = selected?.key === key;
+        const isConnected = connectedKeys.has(key);
+        const sources = lane === "integrated" ? integratedSources.get(key) ?? [] : [];
+        const usedByCount = lane === "standardized"
+          ? (standardizedDependents.get(key) ?? []).length
+          : 0;
+        const lineageLabel = lane === "standardized"
+          ? (usedByCount ? `Used by ${usedByCount} integrated table${usedByCount === 1 ? "" : "s"}` : "No integrated references")
+          : (sources.length ? `${sources.length} standardized source${sources.length === 1 ? "" : "s"}` : "No standardized sources");
+        const sourceList = sources.length
+          ? `<div class="silver-flow-sources">${sources.map(source => `<span title="${esc(source.domain.name)} / ${esc(source.table.name)}">← ${esc(source.domain.name)} / ${esc(source.table.name)}</span>`).join("")}</div>`
+          : "";
+        return `<button type="button" class="silver-flow-table${isSelected ? " selected" : ""}${isConnected ? " connected" : ""}" data-flow-layer="${lane === "standardized" ? "silver_standardized" : "silver_integrated"}" data-flow-key="${esc(key)}" aria-pressed="${isSelected}"><span class="silver-flow-table-name">${esc(entry.table.name)}</span><span class="silver-flow-table-meta">${lineageLabel}</span>${sourceList}</button>`;
+      }).join("");
+      return `<section class="silver-flow-domain"><h3>${esc(domain.name)}</h3><div class="silver-flow-domain-tables">${cards}</div></section>`;
+    }).join("") || '<p class="silver-flow-empty">No tables in this Silver layer yet.</p>';
+  };
+  renderLane(standardized, "standardized", "silver-flow-standardized");
+  renderLane(integrated, "integrated", "silver-flow-integrated");
+  $("#silver-flow-standardized-count").textContent = `${standardized.length} table${standardized.length === 1 ? "" : "s"}`;
+  $("#silver-flow-integrated-count").textContent = `${integrated.length} table${integrated.length === 1 ? "" : "s"}`;
+
+  const selection = $("#silver-flow-selection");
+  if (!selectedEntry) {
+    selection.textContent = "Select a table to see its direct Silver lineage.";
+  } else if (selectedEntry.layer === "silver_standardized") {
+    selection.textContent = connectedKeys.size
+      ? `${selectedEntry.domain.name} / ${selectedEntry.table.name} is referenced by ${connectedKeys.size} Silver integrated table${connectedKeys.size === 1 ? "" : "s"}.`
+      : `${selectedEntry.domain.name} / ${selectedEntry.table.name} has no Silver integrated references.`;
+  } else {
+    selection.textContent = connectedKeys.size
+      ? `${selectedEntry.domain.name} / ${selectedEntry.table.name} references ${connectedKeys.size} Silver standardized source${connectedKeys.size === 1 ? "" : "s"}.`
+      : `${selectedEntry.domain.name} / ${selectedEntry.table.name} has no Silver standardized sources.`;
+  }
+  renderSilverFlowLinks();
+}
+
+function renderSilverFlowLinks() {
+  const svg = $("#silver-flow-links");
+  if (!state.silverFlow || $("#silver-flow-view").hidden) return;
+  const bounds = $(".silver-flow-lanes").getBoundingClientRect();
+  svg.setAttribute("viewBox", `0 0 ${bounds.width} ${bounds.height}`);
+  svg.setAttribute("width", String(bounds.width));
+  svg.setAttribute("height", String(bounds.height));
+  svg.querySelectorAll(".silver-flow-link").forEach(path => path.remove());
+
+  const selected = state.silverFlowSelected;
+  const { integratedSources } = silverFlowData();
+  for (const [targetKey, sources] of integratedSources) {
+    const target = [...$("#silver-flow-integrated").querySelectorAll("[data-flow-key]")]
+      .find(button => button.dataset.flowKey === targetKey);
+    if (!target) continue;
+    for (const source of sources) {
+      const sourceKey = JSON.stringify(tableReference(source));
+      const sourceButton = [...$("#silver-flow-standardized").querySelectorAll("[data-flow-key]")]
+        .find(button => button.dataset.flowKey === sourceKey);
+      if (!sourceButton) continue;
+      const sourceBounds = sourceButton.getBoundingClientRect();
+      const targetBounds = target.getBoundingClientRect();
+      const x1 = sourceBounds.right - bounds.left;
+      const y1 = sourceBounds.top + sourceBounds.height / 2 - bounds.top;
+      const x2 = targetBounds.left - bounds.left;
+      const y2 = targetBounds.top + targetBounds.height / 2 - bounds.top;
+      const midpoint = (x1 + x2) / 2;
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      const selectedLink = selected && (selected.key === sourceKey || selected.key === targetKey);
+      path.setAttribute("class", `silver-flow-link${selectedLink ? " active" : ""}`);
+      path.setAttribute("d", `M ${x1} ${y1} C ${midpoint} ${y1}, ${midpoint} ${y2}, ${x2} ${y2}`);
+      path.setAttribute("marker-end", `url(#silver-flow-arrow${selectedLink ? "-active" : ""})`);
+      svg.append(path);
+    }
+  }
 }
 
 function renderConnections() {
@@ -981,8 +1124,37 @@ $("#import-csv").addEventListener("click", openCsvImportModal);
 $("#overview-add-domain").addEventListener("click", () => openDomainModal());
 $("#show-overview").addEventListener("click", () => setView("overview"));
 $("#show-designer").addEventListener("click", () => setView("designer"));
+$("#toggle-silver-flow").addEventListener("click", () => {
+  state.silverFlow = !state.silverFlow;
+  renderSilverFlow();
+});
 $("#create-version").addEventListener("click", openCreateVersionModal);
 $("#show-versions").addEventListener("click", openVersionHistory);
+$("#export-sttm").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await state.saveQueue;
+    if (state.lastSaveError) throw new Error("Export stopped because the latest architecture changes could not be saved.");
+    const response = await fetch("/api/export/sttm");
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error || `Export failed (${response.status}).`);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "medallion-sttm-export.xlsx";
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    alert(error.message);
+    console.error("Could not export STTM workbook:", error);
+  } finally {
+    button.disabled = false;
+  }
+});
 $("#edit-domain").addEventListener("click", () => { if (currentDomain()) openDomainModal(currentDomain()); });
 $("#add-table").addEventListener("click", () => { if (!currentDomain()) openDomainModal(); else openTableModal(); });
 $("#empty-add-table").addEventListener("click", () => { if (!currentDomain()) openDomainModal(); else openTableModal(); });
@@ -1017,6 +1189,12 @@ $("#silver-subtabs").addEventListener("click", event => {
   if (!tab) return;
   state.layer = tab.dataset.layer; state.selectedTableId = null; render();
 });
+$("#silver-flow-view").addEventListener("click", event => {
+  const table = event.target.closest("[data-flow-key]");
+  if (!table) return;
+  state.silverFlowSelected = { layer: table.dataset.flowLayer, key: table.dataset.flowKey };
+  renderSilverFlow();
+});
 $("#add-relationship").addEventListener("click", openRelationshipModal);
 $("#manage-relationships").addEventListener("click", openRelationshipManager);
 $("#fit-diagram").addEventListener("click", () => {
@@ -1026,5 +1204,8 @@ $("#fit-diagram").addEventListener("click", () => {
 });
 $(".help-button").addEventListener("click", () => alert("Medallion Studio helps you map data domains and visualize Bronze, Silver standardized, Silver integrated, and Gold layers. Your architecture is stored in the configured database."));
 window.addEventListener("resize", renderConnections);
+window.addEventListener("resize", renderSilverFlowLinks);
+$("#silver-flow-standardized").addEventListener("scroll", renderSilverFlowLinks, { passive: true });
+$("#silver-flow-integrated").addEventListener("scroll", renderSilverFlowLinks, { passive: true });
 
 initialize();

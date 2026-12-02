@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import io
 import os
 import re
 import sqlite3
@@ -9,6 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 from urllib.parse import urlparse
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 ROOT = Path(__file__).resolve().parent
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
@@ -129,6 +133,223 @@ def initialize_database():
         connection.close()
 
 
+def build_sttm_workbook(document):
+    workbook = Workbook()
+    overview = workbook.active
+    overview.title = "Overview"
+    mappings = workbook.create_sheet("Column Mappings")
+    catalog = workbook.create_sheet("Table & Column Catalog")
+
+    header_fill = PatternFill("solid", fgColor="30343D")
+    header_font = Font(color="FFFFFF", bold=True)
+    title_font = Font(size=16, bold=True, color="30343D")
+    section_font = Font(bold=True, color="30343D")
+
+    def safe_value(value):
+        if value is None:
+            return ""
+        if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+            return "'" + value
+        return value
+
+    def write_header(sheet, headers):
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+        sheet.row_dimensions[1].height = 32
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = f"A1:{get_column_letter(len(headers))}1"
+
+    def finish_sheet(sheet, widths):
+        for index, width in enumerate(widths, start=1):
+            sheet.column_dimensions[get_column_letter(index)].width = width
+        for row in sheet.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+    layer_labels = {
+        "bronze": "Bronze",
+        "silver_standardized": "Silver standardized",
+        "silver_integrated": "Silver integrated",
+        "gold": "Gold",
+    }
+    layer_order = ("bronze", "silver_standardized", "silver_integrated", "gold")
+    domains_by_id = {domain["id"]: domain for domain in document["domains"]}
+    table_index = {}
+    table_counts = {layer: 0 for layer in layer_order}
+    column_count = 0
+    relationship_count = 0
+    for domain in document["domains"]:
+        for layer in layer_order:
+            layer_data = domain["layers"][layer]
+            table_counts[layer] += len(layer_data["tables"])
+            relationship_count += len(layer_data["relationships"])
+            for table in layer_data["tables"]:
+                table_index[(domain["id"], layer, table["id"])] = (domain, table)
+                column_count += len(table["columns"])
+
+    overview["A1"] = "Medallion Studio — STTM Export"
+    overview["A1"].font = title_font
+    overview.merge_cells("A1:D1")
+    overview["A3"] = "Exported at (UTC)"
+    overview["B3"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    overview["A4"] = "Scope"
+    overview["B4"] = "Current saved architecture"
+    overview["A6"] = "Architecture summary"
+    overview["A6"].font = section_font
+    overview["A7"] = "Metric"
+    overview["B7"] = "Count"
+    for cell in overview[7][:2]:
+        cell.fill = header_fill
+        cell.font = header_font
+    for row_index, (label, count) in enumerate([
+        ("Domains", len(document["domains"])),
+        ("Tables", sum(table_counts.values())),
+        ("Columns", column_count),
+        ("ERD relationships (not column lineage)", relationship_count),
+    ], start=8):
+        overview.cell(row_index, 1, label)
+        overview.cell(row_index, 2, count)
+    overview["A14"] = "Layer"
+    overview["B14"] = "Tables"
+    for cell in overview[14][:2]:
+        cell.fill = header_fill
+        cell.font = header_font
+    for row_index, layer in enumerate(layer_order, start=15):
+        overview.cell(row_index, 1, layer_labels[layer])
+        overview.cell(row_index, 2, table_counts[layer])
+    overview["D6"] = "How to read this workbook"
+    overview["D6"].font = section_font
+    overview["D7"] = "Column Mappings contains one row per source-column mapping. Table-level lineage is shown when a source table is selected without a specific source column. Target columns with no recorded source are marked Unmapped."
+    overview["D7"].alignment = Alignment(wrap_text=True, vertical="top")
+    overview["D9"] = "The catalog includes all domains and layers. ERD relationship definitions are separate from source-to-target column lineage."
+    overview["D9"].alignment = Alignment(wrap_text=True, vertical="top")
+    overview.column_dimensions["A"].width = 38
+    overview.column_dimensions["B"].width = 27
+    overview.column_dimensions["C"].width = 4
+    overview.column_dimensions["D"].width = 75
+    overview.row_dimensions[7].height = 24
+    overview.row_dimensions[8].height = 56
+    overview.row_dimensions[10].height = 38
+    overview.freeze_panes = "A7"
+
+    mapping_headers = [
+        "Domain", "Source Layer", "Target Layer", "Target Table", "Target Table Description",
+        "Target Column", "Target Type", "Target PK", "Target FK", "Target Nullable",
+        "Mapping Type", "Source Domain", "Source Layer", "Source Table", "Source Column",
+        "Source Type", "Transformation Applied", "Transformation SQL",
+    ]
+    write_header(mappings, mapping_headers)
+    catalog_headers = [
+        "Domain", "Layer", "Table", "Table Description", "Column", "Data Type",
+        "Primary Key", "Foreign Key", "Nullable", "Column Description", "Source Tables",
+        "Source Columns", "Transformation Applied", "Transformation SQL",
+    ]
+    write_header(catalog, catalog_headers)
+
+    def source_description(reference, include_column=False):
+        key = (reference.get("domain_id"), reference.get("layer"), reference.get("table_id"))
+        source_entry = table_index.get(key)
+        if not source_entry:
+            return "", "", "", ""
+        source_domain, source_table = source_entry
+        source_column = None
+        if include_column:
+            source_column = next(
+                (item for item in source_table["columns"] if item["id"] == reference.get("column_id")),
+                None,
+            )
+        return (
+            source_domain["name"],
+            layer_labels.get(key[1], key[1]),
+            source_table["name"],
+            source_column,
+        )
+
+    mapping_rows = 0
+    for domain in document["domains"]:
+        for layer in layer_order[1:]:
+            for table in domain["layers"][layer]["tables"]:
+                for column in table["columns"]:
+                    source_tables = column.get("source_tables", [])
+                    source_columns = column.get("source_columns", [])
+                    column_table_keys = {
+                        (ref.get("domain_id"), ref.get("layer"), ref.get("table_id"))
+                        for ref in source_columns
+                    }
+                    common = [
+                        domain["name"], "", layer_labels[layer], table["name"], table.get("description", ""),
+                        column["name"], column.get("type", ""), bool(column.get("pk")), bool(column.get("fk")),
+                        column.get("nullable", True), "", "", "", "", "", "",
+                        column.get("transformation_applied", ""), column.get("transformation_sql", ""),
+                    ]
+                    if source_columns:
+                        for reference in source_columns:
+                            source_domain, source_layer, source_table, source_column = source_description(reference, True)
+                            values = list(common)
+                            values[1] = source_layer
+                            values[10] = "Column mapping"
+                            values[11:16] = [
+                                source_domain, source_layer, source_table,
+                                source_column.get("name", "") if source_column else "",
+                                source_column.get("type", "") if source_column else "",
+                            ]
+                            mappings.append([safe_value(value) for value in values])
+                            mapping_rows += 1
+                    for reference in source_tables:
+                        key = (reference.get("domain_id"), reference.get("layer"), reference.get("table_id"))
+                        if key in column_table_keys:
+                            continue
+                        source_domain, source_layer, source_table, _ = source_description(reference)
+                        values = list(common)
+                        values[1] = source_layer
+                        values[10] = "Table-level lineage"
+                        values[11:15] = [source_domain, source_layer, source_table, ""]
+                        mappings.append([safe_value(value) for value in values])
+                        mapping_rows += 1
+                    if not source_columns and not source_tables:
+                        values = list(common)
+                        values[10] = "Unmapped"
+                        mappings.append([safe_value(value) for value in values])
+                        mapping_rows += 1
+
+    for domain in document["domains"]:
+        for layer in layer_order:
+            for table in domain["layers"][layer]["tables"]:
+                for column in table["columns"]:
+                    source_table_labels = []
+                    for reference in column.get("source_tables", []):
+                        source_domain, source_layer, source_table, _ = source_description(reference)
+                        source_table_labels.append(f"{source_domain} / {source_layer} / {source_table}")
+                    source_column_labels = []
+                    for reference in column.get("source_columns", []):
+                        source_domain, source_layer, source_table, source_column = source_description(reference, True)
+                        source_column_labels.append(
+                            f"{source_domain} / {source_layer} / {source_table} / "
+                            f"{source_column.get('name', '') if source_column else ''}"
+                        )
+                    values = [
+                        domain["name"], layer_labels[layer], table["name"], table.get("description", ""),
+                        column["name"], column.get("type", ""), bool(column.get("pk")), bool(column.get("fk")),
+                        column.get("nullable", True), column.get("description", ""),
+                        "; ".join(source_table_labels), "; ".join(source_column_labels),
+                        column.get("transformation_applied", ""), column.get("transformation_sql", ""),
+                    ]
+                    catalog.append([safe_value(value) for value in values])
+
+    finish_sheet(mappings, [22, 23, 23, 26, 34, 24, 16, 12, 12, 15, 23, 22, 23, 26, 24, 16, 40, 50])
+    finish_sheet(catalog, [22, 23, 26, 36, 24, 16, 12, 12, 12, 34, 48, 48, 40, 50])
+    mappings.auto_filter.ref = f"A1:{get_column_letter(len(mapping_headers))}{max(mapping_rows + 1, 1)}"
+    catalog.auto_filter.ref = f"A1:{get_column_letter(len(catalog_headers))}{catalog.max_row}"
+
+    output = io.BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    return output.getvalue()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "MedallionStudio/1.0"
 
@@ -143,6 +364,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/api/export/sttm":
+            try:
+                connection, _, _ = connect()
+                try:
+                    row = connection.execute("SELECT document FROM architecture_state WHERE id = 1").fetchone()
+                finally:
+                    connection.close()
+                if row is None:
+                    raise RuntimeError("Architecture data has not been initialized.")
+                document = normalize_document(json.loads(row[0]))
+                validate_document(document)
+                data = build_sttm_workbook(document)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                self.send_header("Content-Disposition", 'attachment; filename="medallion-sttm-export.xlsx"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception as error:
+                self.send_json(500, {"error": str(error)})
+            return
         if path == "/api/architecture":
             try:
                 connection, placeholder, dialect = connect()

@@ -43,6 +43,7 @@
             <button class="button button-outline" id="show-overview" aria-pressed="false">Architecture map</button>
             <button class="button button-outline" id="show-designer" aria-pressed="true" hidden>ERD designer</button>
             <button class="button button-outline version-history-button" id="show-versions">Versions <span id="version-count">0</span></button>
+            <button class="button button-outline" id="export-sttm">Export STTM</button>
             <button class="button button-primary" id="create-version">＋ Create version</button>
             <span class="save-state" id="save-state"><span class="save-dot"></span>All changes saved</span>
             <button class="avatar" aria-label="User profile">MC</button>
@@ -84,10 +85,11 @@
               <button class="button button-outline" id="add-relationship" title="Connect two tables">↗ <span>Relationship</span></button>
               <button class="button button-outline" id="manage-relationships" title="View or remove relationships" aria-label="Manage relationships">≡ <span>Manage</span><span class="relationship-toolbar-count" id="relationship-count">0</span></button>
               <button class="button button-outline" id="fit-diagram" title="Fit diagram to view">⌗ <span>Fit view</span></button>
+              <button class="button button-outline" id="toggle-silver-flow" title="View Silver table lineage" aria-pressed="false" hidden>↔ <span>Silver lineage</span></button>
             </div>
           </section>
 
-          <div class="work-area">
+          <div class="work-area" id="work-area">
             <div class="canvas-wrap">
               <div class="canvas-grid" id="canvas">
                 <svg class="connections" id="connections" aria-hidden="true"></svg>
@@ -108,6 +110,37 @@
               </div>
             </aside>
           </div>
+
+          <section class="silver-flow-view" id="silver-flow-view" hidden aria-labelledby="silver-flow-title">
+            <header class="silver-flow-heading">
+              <div>
+                <h2 id="silver-flow-title">Silver table lineage</h2>
+                <p>Explore direct table references across all domains. Select any table to highlight its connections.</p>
+              </div>
+              <div class="silver-flow-legend"><span>Silver standardized</span><i aria-hidden="true">→</i><span>Silver integrated</span></div>
+            </header>
+            <div class="silver-flow-selection" id="silver-flow-selection" aria-live="polite">Select a table to see its direct Silver lineage.</div>
+            <div class="silver-flow-lanes">
+              <svg class="silver-flow-links" id="silver-flow-links" aria-hidden="true">
+                <defs>
+                  <marker id="silver-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z"></path>
+                  </marker>
+                  <marker id="silver-flow-arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z"></path>
+                  </marker>
+                </defs>
+              </svg>
+              <div class="silver-flow-lane">
+                <div class="silver-flow-lane-heading"><strong>Silver standardized</strong><span id="silver-flow-standardized-count">0 tables</span></div>
+                <div class="silver-flow-domain-list" id="silver-flow-standardized"></div>
+              </div>
+              <div class="silver-flow-lane">
+                <div class="silver-flow-lane-heading"><strong>Silver integrated</strong><span id="silver-flow-integrated-count">0 tables</span></div>
+                <div class="silver-flow-domain-list" id="silver-flow-integrated"></div>
+              </div>
+            </div>
+          </section>
         </div>
         <section id="architecture-view" class="architecture-view" hidden aria-labelledby="architecture-title">
           <div class="architecture-heading">
