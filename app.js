@@ -76,7 +76,244 @@ function renderInspectorColumn(column) {
   const sourceTables = column.source_tables ?? [];
   const sourceColumns = column.source_columns ?? [];
   const sql = column.transformation_sql ?? "";
-  return `<div class="inspector-field"><span class="${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span><code title="${esc(column.description ?? "")}">${esc(column.name)}</code><span>${esc(column.type)}</span>${column.description ? `<small>${esc(column.description)}</small>` : ""}${sourceTables.length ? `<small><strong>Source tables:</strong> ${sourceTables.map(reference => esc(referenceDisplay(reference))).join("; ")}</small>` : ""}${sourceColumns.length ? `<small><strong>Source columns:</strong> ${sourceColumns.map(reference => esc(referenceDisplay(reference, true))).join("; ")}</small>` : ""}${column.transformation_applied ? `<small><strong>Transformation:</strong> ${esc(column.transformation_applied)}</small>` : ""}${sql ? `<button type="button" class="mini-button show-column-sql" aria-expanded="false">Show SQL</button><pre class="column-sql-preview" hidden><code>${esc(sql)}</code></pre>` : ""}</div>`;
+  return `<div class="inspector-field"><span class="${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<code title="${esc(column.description ?? "")}">${esc(column.name)}</code><span>${esc(column.type)}</span><button type="button" class="mini-button view-column-lineage" data-column-id="${esc(column.id)}">View lineage</button>${column.description ? `<small>${esc(column.description)}</small>` : ""}${sourceTables.length ? `<small><strong>Source tables:</strong> ${sourceTables.map(reference => esc(referenceDisplay(reference))).join("; ")}</small>` : ""}${sourceColumns.length ? `<small><strong>Source columns:</strong> ${sourceColumns.map(reference => esc(referenceDisplay(reference, true))).join("; ")}</small>` : ""}${column.transformation_applied ? `<small><strong>Transformation:</strong> ${esc(column.transformation_applied)}</small>` : ""}${sql ? `<button type="button" class="mini-button show-column-sql" aria-expanded="false">Show SQL</button><pre class="column-sql-preview" hidden><code>${esc(sql)}</code></pre>` : ""}</div>`;
+}
+
+function columnLineageKey(reference) {
+  return JSON.stringify({
+    domain_id: reference.domain_id,
+    layer: reference.layer,
+    table_id: reference.table_id,
+    column_id: reference.column_id
+  });
+}
+
+function columnLineageEntry(domainId, layer, table, column) {
+  const domain = state.architecture.domains.find(item => item.id === domainId);
+  return { domain, layer, table, column, key: columnLineageKey(columnReference({ domain, layer, table }, column)) };
+}
+
+function columnLineageLabel(entry) {
+  return `${entry.domain.name} / ${layerLabels[entry.layer]} / ${entry.table.name}.${entry.column.name}`;
+}
+
+function openColumnLineage(domainId, layerName, tableId, columnId) {
+  const trigger = document.activeElement;
+  const entries = new Map();
+  const upstream = new Map();
+  const downstream = new Map();
+  const tableEntries = new Map();
+  for (const domain of state.architecture.domains) {
+    for (const layer of layerOrder) {
+      for (const table of domain.layers[layer].tables) {
+        const tableKey = JSON.stringify({ domain_id: domain.id, layer, table_id: table.id });
+        tableEntries.set(tableKey, { domain, layer, table, key: tableKey });
+        for (const column of table.columns) {
+          const entry = columnLineageEntry(domain.id, layer, table, column);
+          entries.set(entry.key, entry);
+          upstream.set(entry.key, []);
+          downstream.set(entry.key, []);
+        }
+      }
+    }
+  }
+
+  for (const entry of entries.values()) {
+    for (const reference of entry.column.source_columns ?? []) {
+      const sourceKey = columnLineageKey(reference);
+      if (!entries.has(sourceKey)) continue;
+      upstream.get(entry.key).push(sourceKey);
+      downstream.get(sourceKey).push(entry.key);
+    }
+  }
+
+  const selectedReference = { domain_id: domainId, layer: layerName, table_id: tableId, column_id: columnId };
+  const selectedKey = columnLineageKey(selectedReference);
+  const selected = entries.get(selectedKey);
+  if (!selected) return;
+
+  const root = $("#modal-root");
+  const selectedTableKey = JSON.stringify({ domain_id: domainId, layer: layerName, table_id: tableId });
+  const nodeKey = (key, depth) => `${key}@${depth}`;
+  const nodes = new Map();
+  const edges = new Map();
+  const expanded = new Set();
+  let nextNodeId = 0;
+  const tableKeyFor = entry => JSON.stringify({
+    domain_id: entry.domain.id,
+    layer: entry.layer,
+    table_id: entry.table.id
+  });
+  const resolveTableReference = reference => tableEntries.get(JSON.stringify({
+    domain_id: reference.domain_id,
+    layer: reference.layer,
+    table_id: reference.table_id
+  }));
+  const nodeFor = (key, depth, columnKey = null) => {
+    const identity = nodeKey(key, depth);
+    if (!nodes.has(identity)) {
+      const tableEntry = tableEntries.get(key);
+      if (!tableEntry) return null;
+      nodes.set(identity, { ...tableEntry, id: `lineage-node-${nextNodeId++}`, depth, columns: new Set() });
+    }
+    if (columnKey) nodes.get(identity).columns.add(columnKey);
+    return identity;
+  };
+  const addEdge = (sourceNode, targetNode, kind = "column") => {
+    if (!sourceNode || !targetNode || sourceNode === targetNode) return;
+    const identity = `${sourceNode}->${targetNode}:${kind}`;
+    if (!edges.has(identity)) edges.set(identity, { sourceNode, targetNode, kind });
+  };
+  const tableOnlySources = entry => (entry.column.source_tables ?? []).filter(reference => (
+    !(entry.column.source_columns ?? []).some(sourceColumn => sameTableReference(reference, sourceColumn))
+  ));
+  const tableOnlyDependents = tableReference => [...entries.values()].filter(entry => (
+    (entry.column.source_tables ?? []).some(reference => sameTableReference(reference, tableReference)) &&
+    !(entry.column.source_columns ?? []).some(reference => sameTableReference(reference, tableReference))
+  ));
+
+  root.innerHTML = `<div class="modal-backdrop column-lineage-backdrop"><section class="modal column-lineage-modal" role="dialog" aria-modal="true" aria-labelledby="column-lineage-title" tabindex="-1"><div class="modal-head"><div><h2 id="column-lineage-title">Column lineage</h2><p class="column-lineage-subtitle">${esc(columnLineageLabel(selected))}</p></div><button type="button" class="modal-close" aria-label="Close">×</button></div><div class="modal-body column-lineage-body"><div class="lineage-focus-summary"><span>Selected column</span><strong>${esc(selected.table.name)}.${esc(selected.column.name)}</strong><small>${esc(selected.domain.name)} · ${esc(layerLabels[selected.layer])}</small></div><div class="lineage-graph"></div></div><div class="modal-foot"><span class="lineage-direction-legend">← Upstream <span>Selected</span> Downstream →</span><button type="button" class="button button-quiet modal-cancel">Close</button></div></section></div>`;
+
+  const renderTableCard = node => {
+    const isSelected = node.key === selectedTableKey && node.depth === 0;
+    const heading = `${node.domain.name} / ${layerLabels[node.layer]}`;
+    const columns = node.table.columns.map(column => {
+      const key = columnLineageKey(columnReference(node, column));
+      const active = node.columns.has(key);
+      return `<div class="lineage-column${active ? " active" : ""}"${active ? ' aria-current="true"' : ""}><span class="lineage-column-key ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span><span class="lineage-column-name">${esc(column.name)}</span><span class="lineage-column-type">${esc(column.type)}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}</div>`;
+    }).join("");
+    const focusColumns = node.columns.size
+      ? [...node.columns].map(key => entries.get(key)).filter(Boolean)
+      : node.table.columns.map(column => entries.get(columnLineageKey(columnReference(node, column)))).filter(Boolean);
+    const tableReference = { domain_id: node.domain.id, layer: node.layer, table_id: node.table.id };
+    const identity = nodeKey(node.key, node.depth);
+    const hasUpstream = focusColumns.some(entry => (
+      (upstream.get(entry.key) ?? []).some(key => {
+        const neighbor = entries.get(key);
+        return neighbor && !edges.has(`${nodeKey(tableKeyFor(neighbor), node.depth - 1)}->${identity}:column`);
+      }) ||
+      tableOnlySources(entry).some(reference => {
+        const source = resolveTableReference(reference);
+        return source && !edges.has(`${nodeKey(source.key, node.depth - 1)}->${identity}:table`);
+      })
+    ));
+    const hasDownstream = focusColumns.some(entry => (
+      (downstream.get(entry.key) ?? []).some(key => {
+        const neighbor = entries.get(key);
+        return neighbor && !edges.has(`${identity}->${nodeKey(tableKeyFor(neighbor), node.depth + 1)}:column`);
+      })
+    )) || tableOnlyDependents(tableReference).some(entry => (
+      !edges.has(`${identity}->${nodeKey(tableKeyFor(entry), node.depth + 1)}:table`)
+    ));
+    const upstreamDone = expanded.has(`${identity}:upstream`);
+    const downstreamDone = expanded.has(`${identity}:downstream`);
+    return `<article class="lineage-table-card${isSelected ? " selected" : ""}" data-node-id="${node.id}"><header class="lineage-table-head"><span class="table-type-icon">▤</span><div class="lineage-table-heading"><strong>${esc(node.table.name)}</strong><small>${esc(heading)}</small></div><div class="lineage-expand-actions"><button type="button" class="lineage-expand" data-expand="upstream" aria-label="Expand upstream from ${esc(node.table.name)}" title="Expand upstream" ${!hasUpstream || upstreamDone ? "disabled" : ""}>←+</button><button type="button" class="lineage-expand" data-expand="downstream" aria-label="Expand downstream from ${esc(node.table.name)}" title="Expand downstream" ${!hasDownstream || downstreamDone ? "disabled" : ""}>+→</button></div></header>${node.layer === "bronze" && node.table.source_system ? `<div class="lineage-source-system">⌘ ${esc(node.table.source_system)}</div>` : ""}<div class="lineage-columns">${columns || '<div class="lineage-no-columns">No columns</div>'}</div><footer class="lineage-table-foot">${node.columns.size ? `${node.columns.size} linked column${node.columns.size === 1 ? "" : "s"}` : "Table-level reference"}${isSelected ? " · selected" : ""}</footer></article>`;
+  };
+
+  const drawEdges = () => {
+    const board = $(".lineage-board", root);
+    const svg = $(".lineage-links", root);
+    if (!board || !svg) return;
+    const bounds = board.getBoundingClientRect();
+    svg.setAttribute("viewBox", `0 0 ${board.scrollWidth} ${board.scrollHeight}`);
+    svg.setAttribute("width", String(board.scrollWidth));
+    svg.setAttribute("height", String(board.scrollHeight));
+    svg.innerHTML = '<defs><marker id="lineage-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs>';
+    for (const edge of edges.values()) {
+      const sourceId = nodes.get(edge.sourceNode)?.id;
+      const targetId = nodes.get(edge.targetNode)?.id;
+      const source = sourceId ? $(`[data-node-id="${sourceId}"]`, root) : null;
+      const target = targetId ? $(`[data-node-id="${targetId}"]`, root) : null;
+      if (!source || !target) continue;
+      const sourceRect = source.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const forward = targetRect.left >= sourceRect.left;
+      const fromX = (forward ? sourceRect.right : sourceRect.left) - bounds.left + board.scrollLeft;
+      const fromY = sourceRect.top + sourceRect.height / 2 - bounds.top + board.scrollTop;
+      const toX = (forward ? targetRect.left : targetRect.right) - bounds.left + board.scrollLeft;
+      const toY = targetRect.top + targetRect.height / 2 - bounds.top + board.scrollTop;
+      const bend = Math.max(24, Math.abs(toX - fromX) / 2) * (forward ? 1 : -1);
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", `M ${fromX} ${fromY} C ${fromX + bend} ${fromY}, ${toX - bend} ${toY}, ${toX} ${toY}`);
+      path.setAttribute("class", `lineage-link${edge.kind === "table" ? " table-level" : ""}`);
+      path.setAttribute("marker-end", "url(#lineage-arrow)");
+      svg.append(path);
+    }
+  };
+
+  const renderGraph = () => {
+    const graph = $(".lineage-graph", root);
+    if (!graph) return;
+    const depths = [...new Set([...nodes.values()].map(node => node.depth))].sort((a, b) => a - b);
+    const levels = depths.map(depth => {
+      const depthNodes = [...nodes.values()].filter(node => node.depth === depth);
+      const label = depth === 0 ? "Selected column" : depth < 0 ? `Upstream · level ${Math.abs(depth)}` : `Downstream · level ${depth}`;
+      return `<section class="lineage-level"><h3>${esc(label)}</h3><div class="lineage-level-tables">${depthNodes.map(renderTableCard).join("")}</div></section>`;
+    }).join("");
+    const levelCount = Math.max(1, depths.length);
+    graph.innerHTML = `<div class="lineage-graph-legend"><span><i></i>Column-level mapping</span><span><i class="table-level-key"></i>Table-level reference; source column not specified</span></div><div class="lineage-scroll"><div class="lineage-board" style="min-width:${levelCount * 280}px;grid-template-columns:repeat(${levelCount},minmax(255px,1fr))"><svg class="lineage-links" aria-hidden="true"></svg>${levels}</div></div><p class="lineage-expand-hint">Use + on either side of a table to reveal one more level of its lineage.</p>`;
+    root.querySelectorAll(".lineage-expand").forEach(button => button.addEventListener("click", event => {
+      const card = event.currentTarget.closest("[data-node-id]");
+      const node = [...nodes.values()].find(item => item.id === card.dataset.nodeId);
+      if (node) addAdjacent(nodeKey(node.key, node.depth), button.dataset.expand);
+    }));
+    requestAnimationFrame(drawEdges);
+  };
+
+  const addAdjacent = (tableNodeKey, direction) => {
+    const node = nodes.get(tableNodeKey);
+    if (!node) return;
+    const marker = `${tableNodeKey}:${direction}`;
+    if (expanded.has(marker)) return;
+    expanded.add(marker);
+    const depth = node.depth + (direction === "upstream" ? -1 : 1);
+    const focusColumns = node.columns.size
+      ? [...node.columns].map(key => entries.get(key)).filter(Boolean)
+      : node.table.columns.map(column => entries.get(columnLineageKey(columnReference(node, column)))).filter(Boolean);
+
+    for (const entry of focusColumns) {
+      const neighbors = direction === "upstream" ? upstream.get(entry.key) ?? [] : downstream.get(entry.key) ?? [];
+      for (const neighborKey of neighbors) {
+        const neighbor = entries.get(neighborKey);
+        const neighborNode = nodeFor(tableKeyFor(neighbor), depth, neighborKey);
+        if (direction === "upstream") addEdge(neighborNode, tableNodeKey);
+        else addEdge(tableNodeKey, neighborNode);
+      }
+
+      if (direction === "upstream") {
+        for (const reference of tableOnlySources(entry)) {
+          const sourceTable = resolveTableReference(reference);
+          if (sourceTable) addEdge(nodeFor(sourceTable.key, depth), tableNodeKey, "table");
+        }
+      } else {
+        const tableReference = { domain_id: node.domain.id, layer: node.layer, table_id: node.table.id };
+        for (const dependent of tableOnlyDependents(tableReference)) {
+          addEdge(tableNodeKey, nodeFor(tableKeyFor(dependent), depth, dependent.key), "table");
+        }
+      }
+    }
+    renderGraph();
+  };
+
+  const initialNode = nodeFor(selectedTableKey, 0, selectedKey);
+  addAdjacent(initialNode, "upstream");
+  addAdjacent(initialNode, "downstream");
+  renderGraph();
+  const close = () => {
+    window.removeEventListener("keydown", onKeyDown);
+    root.innerHTML = "";
+    trigger?.focus();
+  };
+  const onKeyDown = event => {
+    if (event.key === "Escape") close();
+  };
+  $(".modal-close", root).addEventListener("click", close);
+  $(".modal-cancel", root).addEventListener("click", close);
+  $(".modal-backdrop", root).addEventListener("click", event => {
+    if (event.target.classList.contains("modal-backdrop")) close();
+  });
+  window.addEventListener("keydown", onKeyDown);
+  $(".column-lineage-modal", root).focus();
 }
 
 function lineageDependents(target, columnId = null) {
@@ -128,7 +365,7 @@ function render() {
   $("#copy-layer").disabled = !domain;
   $("#breadcrumb-domain").textContent = domain?.name ?? "No domains";
   $("#domain-title").textContent = domain?.name ?? "Create your first domain";
-  $("#domain-subtitle").textContent = domain?.source ? `Source · ${domain.source}` : "Organize your data models across the medallion layers.";
+  $("#domain-subtitle").textContent = domain?.source_systems?.length ? `Source systems · ${domain.source_systems.join(", ")}` : "Organize your data models across the medallion layers.";
   $("#layer-description").textContent = layerInfo[state.layer];
   $("#empty-layer").textContent = state.layer;
   document.querySelectorAll(".layer-tab").forEach(tab => tab.classList.toggle("active", tab.dataset.layer === state.layer));
@@ -206,11 +443,15 @@ function renderArchitectureOverview() {
     ["gold", "Gold", "Business-ready"]
   ];
   const headers = layerHeaders.map(([layer, name, subtitle]) => `<div class="overview-column-header ${layer}"><span class="layer-symbol ${layer.startsWith("silver_") ? "silver" : layer}-symbol">◈</span><span><strong>${name}</strong><small>${subtitle}</small></span></div>`);
-  const header = `<div class="overview-grid-header"><div class="overview-domain-header">DATA DOMAIN</div><div class="overview-column-header source-system"><span class="layer-symbol">⌘</span><span><strong>Source System</strong><small>Origin of data</small></span></div><div class="overview-header-flow" aria-hidden="true"></div>${headers.map((item, index) => `${item}${index < headers.length - 1 ? '<div class="overview-header-flow" aria-hidden="true"></div>' : ""}`).join("")}</div>`;
+  const header = `<div class="overview-grid-header"><div class="overview-domain-header">DATA DOMAIN</div><div class="overview-column-header source-system"><span class="layer-symbol">⌘</span><span><strong>Source systems</strong><small>Origins of data</small></span></div><div class="overview-header-flow" aria-hidden="true"></div>${headers.map((item, index) => `${item}${index < headers.length - 1 ? '<div class="overview-header-flow" aria-hidden="true"></div>' : ""}`).join("")}</div>`;
   const rows = domains.map((domain, index) => {
     const total = Object.values(domain.layers).reduce((count, layer) => count + layer.tables.length, 0);
     const domainCell = `<div class="overview-domain-cell"><div class="overview-domain-identity"><span class="domain-glyph">${["◉", "◌", "◇", "▦"][index % 4]}</span><span><strong>${esc(domain.name)}</strong></span></div><span class="overview-domain-total">${total} table${total === 1 ? "" : "s"}</span></div>`;
-    const sourceCell = `<div class="overview-source-system"><span class="overview-source-icon">⌘</span><strong>${esc(domain.source || "Not specified")}</strong></div>`;
+    const sourceSystems = domain.source_systems ?? (domain.source ? [domain.source] : []);
+    const sourceItems = sourceSystems.length
+      ? `<div class="overview-source-list">${sourceSystems.map(source => `<span class="overview-source-tag">${esc(source)}</span>`).join("")}</div>`
+      : '<span class="overview-source-empty">No source systems added</span>';
+    const sourceCell = `<div class="overview-source-system"><span class="overview-source-icon" aria-hidden="true">⌘</span>${sourceItems}</div>`;
     const layerCell = layer => {
       const model = domain.layers[layer];
       const tables = model.tables;
@@ -239,12 +480,22 @@ function renderDiagram() {
     card.dataset.id = table.id;
     card.style.left = `${table.x ?? 30 + (index % 3) * 260}px`;
     card.style.top = `${table.y ?? 28 + Math.floor(index / 3) * 230}px`;
-    const columns = table.columns.slice(0, 7).map(column => `<div class="column-row" title="${esc(column.description ?? "")}"><span class="key-badge ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span><span class="column-name">${esc(column.name)}</span><span class="column-type">${esc(column.type)}</span></div>`).join("");
-    card.innerHTML = `<div class="table-card-head"><span class="table-type-icon">▤</span><span class="table-name">${esc(table.name)}</span><button class="table-menu" title="Edit table" aria-label="Edit table">···</button></div>${columns}${table.columns.length > 7 ? `<div class="column-row"><span class="key-badge empty"></span><span class="column-name">+ ${table.columns.length - 7} more columns</span></div>` : ""}<div class="table-card-foot">${table.columns.length} column${table.columns.length === 1 ? "" : "s"}</div>`;
+    const columns = table.columns.slice(0, 7).map(column => `<div class="column-row" role="button" tabindex="0" data-column-id="${esc(column.id)}" title="View lineage for ${esc(column.name)}"><span class="key-badge ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<span class="column-name">${esc(column.name)}</span><span class="column-type">${esc(column.type)}</span></div>`).join("");
+    card.innerHTML = `<div class="table-card-head"><span class="table-type-icon">▤</span><span class="table-name">${esc(table.name)}</span><button class="table-menu" title="Edit table" aria-label="Edit table">···</button></div>${state.layer === "bronze" && table.source_system ? `<div class="table-source-system-label">⌘ ${esc(table.source_system)}</div>` : ""}${columns}${table.columns.length > 7 ? `<div class="column-row"><span class="key-badge empty"></span><span class="column-name">+ ${table.columns.length - 7} more columns</span></div>` : ""}<div class="table-card-foot">${table.columns.length} column${table.columns.length === 1 ? "" : "s"}</div>`;
     card.addEventListener("click", event => {
       if (event.target.closest(".table-menu")) { openTableModal(table); return; }
+      const columnRow = event.target.closest(".column-row[data-column-id]");
+      if (columnRow) {
+        openColumnLineage(currentDomain().id, state.layer, table.id, columnRow.dataset.columnId);
+        return;
+      }
       state.selectedTableId = table.id;
       renderDiagram();
+    });
+    card.addEventListener("keydown", event => {
+      if (!event.target.matches(".column-row[data-column-id]") || !["Enter", " "].includes(event.key)) return;
+      event.preventDefault();
+      openColumnLineage(currentDomain().id, state.layer, table.id, event.target.dataset.columnId);
     });
     attachDrag(card, table);
     canvas.append(card);
@@ -434,6 +685,7 @@ function renderInspector() {
   }
   const rels = currentLayer().relationships.filter(relation => relation.fromTable === table.id || relation.toTable === table.id);
   inspector.innerHTML = `<div class="inspector-heading"><h2><span class="table-type-icon">▤</span>${esc(table.name)}</h2><div class="inspector-actions"><button class="mini-button" data-edit>Edit</button><button class="mini-button delete" data-delete>Delete</button></div></div>
+    ${state.layer === "bronze" ? `<div class="inspector-label">SOURCE SYSTEM</div><div class="inspector-description">${esc(table.source_system || "Not assigned")}</div>` : ""}
     <div class="inspector-label">DESCRIPTION</div><div class="inspector-description">${esc(table.description || "No description added.")}</div>
     <div class="inspector-label">OVERVIEW</div><div class="inspector-stat"><span>Columns</span><strong>${table.columns.length}</strong></div><div class="inspector-stat"><span>Relationships</span><strong>${rels.length}</strong></div>
     <div class="inspector-label">COLUMNS</div><div class="inspector-fields">${table.columns.map(renderInspectorColumn).join("")}</div>
@@ -452,12 +704,15 @@ function renderInspector() {
     button.textContent = preview.hidden ? "Show SQL" : "Hide SQL";
     button.setAttribute("aria-expanded", String(!preview.hidden));
   }));
+  inspector.querySelectorAll(".view-column-lineage").forEach(button => button.addEventListener("click", () => {
+    openColumnLineage(currentDomain().id, state.layer, table.id, button.dataset.columnId);
+  }));
 }
 
 function attachDrag(card, table) {
   let startX, startY, originalX, originalY, moved = false;
   card.addEventListener("pointerdown", event => {
-    if (event.target.closest("button")) return;
+    if (event.target.closest("button, .column-row[data-column-id]")) return;
     startX = event.clientX; startY = event.clientY; originalX = table.x; originalY = table.y; moved = false;
     card.setPointerCapture(event.pointerId);
     card.classList.add("dragging");
@@ -601,15 +856,25 @@ async function openVersionHistory() {
 }
 
 function openDomainModal(domain = null) {
-  const content = `<label class="field-label">Domain name</label><input class="field-input" name="name" required maxlength="80" placeholder="e.g. Customer" value="${esc(domain?.name ?? "")}"><label class="field-label">Source system</label><input class="field-input" name="source" maxlength="100" placeholder="e.g. Salesforce, Shopify" value="${esc(domain?.source ?? "")}"><label class="field-label">Description</label><textarea class="field-textarea" name="description" placeholder="What business area does this domain cover?">${esc(domain?.description ?? "")}</textarea>${domain ? '<div style="margin-top:16px"><button type="button" class="mini-button delete" id="delete-domain">Delete this domain</button></div>' : ""}`;
+  const existingSources = domain?.source_systems ?? (domain?.source ? [domain.source] : []);
+  const content = `<label class="field-label">Domain name</label><input class="field-input" name="name" required maxlength="80" placeholder="e.g. Customer" value="${esc(domain?.name ?? "")}"><label class="field-label">Source systems <span class="optional-label">one per line</span></label><textarea class="field-textarea" name="source_systems" placeholder="e.g. Salesforce&#10;Shopify">${esc(existingSources.join("\n"))}</textarea><p class="subtle-hint">Each Bronze table is assigned to exactly one of these source systems.</p><label class="field-label">Description</label><textarea class="field-textarea" name="description" placeholder="What business area does this domain cover?">${esc(domain?.description ?? "")}</textarea>${domain ? '<div style="margin-top:16px"><button type="button" class="mini-button delete" id="delete-domain">Delete this domain</button></div>' : ""}`;
   showModal(domain ? "Edit data domain" : "Add data domain", content, form => {
     const name = form.get("name").trim();
     if (!name) throw new Error("Enter a domain name.");
     if (state.architecture.domains.some(item => item.id !== domain?.id && item.name.toLowerCase() === name.toLowerCase())) throw new Error("A domain with this name already exists.");
-    if (domain) Object.assign(domain, { name, source: form.get("source").trim(), description: form.get("description").trim() });
+    const sourceSystems = [...new Set(form.get("source_systems").split(/\r?\n/).map(source => source.trim()).filter(Boolean))];
+    if (new Set(sourceSystems.map(source => source.toLowerCase())).size !== sourceSystems.length) throw new Error("Source system names must be unique.");
+    if (domain) {
+      const retainedSources = new Set(sourceSystems.map(source => source.toLowerCase()));
+      const removedSourcesInUse = domain.layers.bronze.tables
+        .map(table => table.source_system)
+        .filter(source => source && !retainedSources.has(source.toLowerCase()));
+      if (removedSourcesInUse.length) throw new Error("A source system cannot be removed while Bronze tables still use it. Reassign or remove those tables first.");
+      Object.assign(domain, { name, source: sourceSystems.join(", "), source_systems: sourceSystems, description: form.get("description").trim() });
+    }
     else {
       const emptyLayer = () => ({ tables: [], relationships: [] });
-      const fresh = { id: makeId(), name, source: form.get("source").trim(), description: form.get("description").trim(), layers: { bronze: emptyLayer(), silver_standardized: emptyLayer(), silver_integrated: emptyLayer(), gold: emptyLayer() } };
+      const fresh = { id: makeId(), name, source: sourceSystems.join(", "), source_systems: sourceSystems, description: form.get("description").trim(), layers: { bronze: emptyLayer(), silver_standardized: emptyLayer(), silver_integrated: emptyLayer(), gold: emptyLayer() } };
       state.architecture.domains.push(fresh); state.domainId = fresh.id; state.layer = "bronze"; state.selectedTableId = null;
     }
     mutateAndRender();
@@ -661,6 +926,15 @@ function openCopyLayerModal() {
       throw new Error("The selected source or destination layer no longer exists.");
     }
     const copiedLayer = JSON.parse(JSON.stringify(source));
+    if (targetLayerName === "bronze") {
+      const targetSources = new Set((targetDomain.source_systems ?? []).map(item => item.toLowerCase()));
+      const incompatibleTables = copiedLayer.tables.filter(table => (
+        !table.source_system || !targetSources.has(table.source_system.toLowerCase())
+      ));
+      if (incompatibleTables.length) {
+        throw new Error("The destination domain must include each copied Bronze table's source system. Add the missing source systems to the destination domain, then retry.");
+      }
+    }
     const copiedTableIds = new Set(copiedLayer.tables.map(table => table.id));
     const copiedTablesById = new Map(copiedLayer.tables.map(table => [table.id, table]));
     const copiedColumnsByTable = new Map(copiedLayer.tables.map(table => [
@@ -763,10 +1037,16 @@ function openCopyLayerModal() {
 
 function openTableModal(table = null) {
   let columns = (table?.columns ?? [{ name: "id", type: "INTEGER", pk: true, fk: false, nullable: false }]).map(column => ({ ...column }));
-  const content = `<label class="field-label">Table name</label><input class="field-input" name="name" required maxlength="100" placeholder="e.g. customer" value="${esc(table?.name ?? "")}"><label class="field-label">Description</label><textarea class="field-textarea" name="description" placeholder="Describe this table">${esc(table?.description ?? "")}</textarea><div class="field-label">Columns</div><div id="column-editor">${columns.map(column => columnRow(column, state.layer, table?.id)).join("")}</div><button type="button" class="mini-button" id="add-column">＋ Add column</button>`;
+  const sourceSystems = currentDomain()?.source_systems ?? (currentDomain()?.source ? [currentDomain().source] : []);
+  const sourceSystemField = state.layer === "bronze"
+    ? `<label class="field-label" for="table-source-system">Source system</label><select class="field-select" id="table-source-system" name="source_system" required><option value="">Select one source system</option>${sourceSystems.map(source => `<option value="${esc(source)}" ${source === table?.source_system ? "selected" : ""}>${esc(source)}</option>`).join("")}</select>${sourceSystems.length ? "" : '<p class="form-error">Add a source system to this domain before creating Bronze tables.</p>'}`
+    : "";
+  const content = `${sourceSystemField}<label class="field-label">Table name</label><input class="field-input" name="name" required maxlength="100" placeholder="e.g. customer" value="${esc(table?.name ?? "")}"><label class="field-label">Description</label><textarea class="field-textarea" name="description" placeholder="Describe this table">${esc(table?.description ?? "")}</textarea><div class="field-label">Columns</div><div id="column-editor">${columns.map(column => columnRow(column, state.layer, table?.id)).join("")}</div><button type="button" class="mini-button" id="add-column">＋ Add column</button>`;
   showModal(table ? "Edit table" : "Add table to " + layerLabels[state.layer], content, form => {
     const name = form.get("name").trim();
     if (!name) throw new Error("Enter a table name.");
+    const sourceSystem = state.layer === "bronze" ? form.get("source_system") : null;
+    if (state.layer === "bronze" && !sourceSystems.includes(sourceSystem)) throw new Error("Choose one of this domain's source systems for the Bronze table.");
     if (currentLayer().tables.some(item => item.id !== table?.id && item.name.toLowerCase() === name.toLowerCase())) throw new Error("A table with this name already exists in this layer.");
     const parsedColumns = [...$("#column-editor").querySelectorAll(".column-editor-row")].map(row => ({
       id: row.dataset.id || makeId(), name: $(".column-name-input", row).value.trim(), type: $(".column-type-input", row).value.trim() || "TEXT",
@@ -775,7 +1055,8 @@ function openTableModal(table = null) {
       source_columns: selectedJsonValues($(".source-columns-input", row)),
       transformation_applied: $(".transformation-input", row).value.trim(),
       transformation_sql: $(".transformation-sql-input", row).value.trim(),
-      pk: $(".column-pk", row).checked, fk: $(".column-fk", row).checked, nullable: $(".column-nullable", row).checked
+      pk: $(".column-pk", row).checked, fk: $(".column-fk", row).checked, nullable: $(".column-nullable", row).checked,
+      cde: $(".column-cde", row).checked
     })).filter(column => column.name);
     if (!parsedColumns.length) throw new Error("Add at least one column with a name.");
     if (new Set(parsedColumns.map(column => column.name.toLowerCase())).size !== parsedColumns.length) throw new Error("Column names must be unique within a table.");
@@ -792,8 +1073,8 @@ function openTableModal(table = null) {
         throw new Error(`Select the source table for every source column on "${column.name}".`);
       }
     }
-    if (table) Object.assign(table, { name, description: form.get("description").trim(), columns: parsedColumns });
-    else currentLayer().tables.push({ id: makeId(), name, description: form.get("description").trim(), x: 30 + currentLayer().tables.length % 3 * 260, y: 28 + Math.floor(currentLayer().tables.length / 3) * 230, columns: parsedColumns });
+    if (table) Object.assign(table, { name, description: form.get("description").trim(), columns: parsedColumns, ...(state.layer === "bronze" ? { source_system: sourceSystem } : {}) });
+    else currentLayer().tables.push({ id: makeId(), name, description: form.get("description").trim(), x: 30 + currentLayer().tables.length % 3 * 260, y: 28 + Math.floor(currentLayer().tables.length / 3) * 230, columns: parsedColumns, ...(state.layer === "bronze" ? { source_system: sourceSystem } : {}) });
     state.selectedTableId = table?.id ?? currentLayer().tables.at(-1).id;
     mutateAndRender();
   });
@@ -821,11 +1102,11 @@ function columnRow(column, layerName, excludedTableId = null) {
       const reference = columnReference(entry, sourceColumn);
       return `<option value="${esc(JSON.stringify(reference))}" ${selectedColumnKeys.has(JSON.stringify(reference)) ? "selected" : ""}>${esc(sourceTableLabel(entry))} · ${esc(sourceColumn.name)}</option>`;
     })).join("");
-  return `<div class="column-editor-row" data-id="${esc(column.id ?? "")}"><div class="column-editor"><input class="column-name-input" aria-label="Column name" placeholder="column_name" value="${esc(column.name)}"><input class="column-type-input" aria-label="Column type" placeholder="TEXT" value="${esc(column.type)}"><label title="Primary key"><input class="column-pk" type="checkbox" ${column.pk ? "checked" : ""}>PK</label><button type="button" class="column-remove" title="Remove column" aria-label="Remove column">×</button><label class="subtle-hint column-flags"><input class="column-fk" type="checkbox" ${column.fk ? "checked" : ""}>Foreign key <input class="column-nullable" type="checkbox" ${column.nullable !== false ? "checked" : ""}>Nullable</label><input class="column-description-input" aria-label="Column description" placeholder="Column description (optional)" value="${esc(column.description ?? "")}"></div><div class="column-lineage"><div class="lineage-field"><label class="field-label">Source tables <span class="optional-label">optional</span></label><select class="field-select source-tables-input" multiple aria-label="Source tables">${tableOptions}</select></div><div class="lineage-field"><label class="field-label">Source columns <span class="optional-label">optional · select source tables first</span></label><select class="field-select source-columns-input" multiple aria-label="Source columns">${columnOptions}</select></div><div class="lineage-field transformation-field"><label class="field-label">Transformation applied <span class="optional-label">optional</span></label><textarea class="field-textarea transformation-input" placeholder="Describe the transformation applied to this column">${esc(column.transformation_applied ?? "")}</textarea></div><div class="lineage-field transformation-field"><label class="field-label">Raw SQL expression <span class="optional-label">optional · shown in inspector</span></label><textarea class="field-textarea transformation-sql-input" spellcheck="false" placeholder="e.g. LOWER(TRIM(source.email))">${esc(column.transformation_sql ?? "")}</textarea></div></div></div>`;
+  return `<div class="column-editor-row" data-id="${esc(column.id ?? "")}"><div class="column-editor"><input class="column-name-input" aria-label="Column name" placeholder="column_name" value="${esc(column.name)}"><input class="column-type-input" aria-label="Column type" placeholder="TEXT" value="${esc(column.type)}"><label title="Primary key"><input class="column-pk" type="checkbox" ${column.pk ? "checked" : ""}>PK</label><label title="Critical data element"><input class="column-cde" type="checkbox" ${column.cde ? "checked" : ""}>CDE</label><button type="button" class="column-remove" title="Remove column" aria-label="Remove column">×</button><label class="subtle-hint column-flags"><input class="column-fk" type="checkbox" ${column.fk ? "checked" : ""}>Foreign key <input class="column-nullable" type="checkbox" ${column.nullable !== false ? "checked" : ""}>Nullable</label><input class="column-description-input" aria-label="Column description" placeholder="Column description (optional)" value="${esc(column.description ?? "")}"></div><div class="column-lineage"><div class="lineage-field"><label class="field-label">Source tables <span class="optional-label">optional</span></label><select class="field-select source-tables-input" multiple aria-label="Source tables">${tableOptions}</select></div><div class="lineage-field"><label class="field-label">Source columns <span class="optional-label">optional · select source tables first</span></label><select class="field-select source-columns-input" multiple aria-label="Source columns">${columnOptions}</select></div><div class="lineage-field transformation-field"><label class="field-label">Transformation applied <span class="optional-label">optional</span></label><textarea class="field-textarea transformation-input" placeholder="Describe the transformation applied to this column">${esc(column.transformation_applied ?? "")}</textarea></div><div class="lineage-field transformation-field"><label class="field-label">Raw SQL expression <span class="optional-label">optional · shown in inspector</span></label><textarea class="field-textarea transformation-sql-input" spellcheck="false" placeholder="e.g. LOWER(TRIM(source.email))">${esc(column.transformation_sql ?? "")}</textarea></div></div></div>`;
 }
 
 const csvRequiredHeaders = ["domain", "layer", "table_name", "table_description", "column_name", "data_type", "column_description", "is_primary_key", "is_foreign_key", "is_nullable"];
-const csvHeaders = [...csvRequiredHeaders, "source_tables", "source_columns", "transformation_applied", "transformation_sql"];
+const csvHeaders = ["domain", "layer", "source_system", ...csvRequiredHeaders.slice(2, 9), "is_cde", ...csvRequiredHeaders.slice(9), "source_tables", "source_columns", "transformation_applied", "transformation_sql"];
 
 function downloadCsvTemplate() {
   const csv = `${csvHeaders.join(",")}\r\n`;
@@ -938,10 +1219,19 @@ function prepareCsvImport(text) {
     if (!record.table_name) { errors.push(`Row ${csvRow}: table_name is required.`); continue; }
     if (!record.column_name) { errors.push(`Row ${csvRow}: column_name is required.`); continue; }
     if (!record.data_type) { errors.push(`Row ${csvRow}: data_type is required.`); continue; }
+    let sourceSystem = "";
+    if (layerName === "bronze") {
+      sourceSystem = domain.source_systems?.find(item => item.toLowerCase() === record.source_system.toLowerCase()) ?? "";
+      if (!record.source_system || !sourceSystem) {
+        errors.push(`Row ${csvRow}: source_system must match one of ${domain.name}'s source systems for Bronze tables.`);
+        continue;
+      }
+    }
     const key = `${domain.id}\u0000${layerName}\u0000${record.table_name.toLowerCase()}`;
-    if (!grouped.has(key)) grouped.set(key, { id: makeId(), domain, layerName, name: record.table_name, description: record.table_description, columns: [], columnNames: new Set(), firstRow: csvRow });
+    if (!grouped.has(key)) grouped.set(key, { id: makeId(), domain, layerName, name: record.table_name, description: record.table_description, sourceSystem, columns: [], columnNames: new Set(), firstRow: csvRow });
     const table = grouped.get(key);
     if (table.description !== record.table_description && (table.description || record.table_description)) errors.push(`Row ${csvRow}: table_description must be consistent for table "${table.name}".`);
+    if (table.sourceSystem !== sourceSystem) errors.push(`Row ${csvRow}: source_system must be consistent for every row in table "${table.name}".`);
     const columnKey = record.column_name.toLowerCase();
     if (table.columnNames.has(columnKey)) { errors.push(`Row ${csvRow}: duplicate column "${record.column_name}" in table "${table.name}".`); continue; }
     table.columnNames.add(columnKey);
@@ -957,7 +1247,8 @@ function prepareCsvImport(text) {
         transformation_sql: record.transformation_sql ?? "",
         pk: parseCsvBoolean(record.is_primary_key, "is_primary_key", csvRow),
         fk: parseCsvBoolean(record.is_foreign_key, "is_foreign_key", csvRow),
-        nullable: parseCsvBoolean(record.is_nullable, "is_nullable", csvRow, true)
+        nullable: parseCsvBoolean(record.is_nullable, "is_nullable", csvRow, true),
+        cde: parseCsvBoolean(record.is_cde ?? "", "is_cde", csvRow)
       });
       pendingSources.push({ column: table.columns.at(-1), table, source_tables: record.source_tables, source_columns: record.source_columns, row: csvRow });
     } catch (error) {
@@ -1001,7 +1292,7 @@ function prepareCsvImport(text) {
 }
 
 function openCsvImportModal() {
-  const content = `<p class="csv-intro">Upload one CSV containing table columns. Every row specifies its own domain and layer; rows with the same domain, layer, and table name are grouped into one table.</p><div class="csv-template-row"><span>Need the column headers?</span><button type="button" class="mini-button" id="download-csv-template">Download CSV template</button></div><label class="field-label" for="csv-file">CSV file</label><input class="field-input csv-file-input" id="csv-file" name="csvFile" type="file" accept=".csv,text/csv" required><div class="csv-format"><strong>Headers (source and transformation fields are optional)</strong><code>${csvHeaders.join(", ")}</code><span>Layer values: bronze, silver_standardized, silver_integrated, gold. Boolean values: true/false, yes/no, or 1/0. Blank is_nullable defaults to true; blank key flags default to false.</span><span>Separate multiple source references with semicolons. Use domain / layer / table for source_tables and domain / layer / table / column for source_columns. Every source column must also list its table in source_tables.</span><span>transformation_applied is a descriptive note; transformation_sql is the raw SQL expression, shown on demand in the ERD inspector. SQL is stored for reference and is not executed by the app.</span><span>Table names must be new within the selected domain and layer. The import is all-or-nothing.</span></div>`;
+  const content = `<p class="csv-intro">Upload one CSV containing table columns. Every row specifies its own domain and layer; rows with the same domain, layer, and table name are grouped into one table.</p><div class="csv-template-row"><span>Need the column headers?</span><button type="button" class="mini-button" id="download-csv-template">Download CSV template</button></div><label class="field-label" for="csv-file">CSV file</label><input class="field-input csv-file-input" id="csv-file" name="csvFile" type="file" accept=".csv,text/csv" required><div class="csv-format"><strong>Headers (CDE, source, and transformation fields are optional)</strong><code>${csvHeaders.join(", ")}</code><span>Layer values: bronze, silver_standardized, silver_integrated, gold. Boolean values: true/false, yes/no, or 1/0. Blank is_nullable defaults to true; blank key and is_cde flags default to false. Bronze rows require source_system to match one of the selected domain's source systems; repeat it consistently for every row in the table.</span><span>Separate multiple source references with semicolons. Use domain / layer / table for source_tables and domain / layer / table / column for source_columns. Every source column must also list its table in source_tables.</span><span>transformation_applied is a descriptive note; transformation_sql is the raw SQL expression, shown on demand in the ERD inspector. SQL is stored for reference and is not executed by the app.</span><span>Table names must be new within the selected domain and layer. The import is all-or-nothing.</span></div>`;
   showModal("Import tables from CSV", content, async form => {
     const file = form.get("csvFile");
     if (!(file instanceof File) || !file.size) throw new Error("Choose a CSV file to import.");
@@ -1024,7 +1315,8 @@ function openCsvImportModal() {
         description: table.description,
         x: 30 + index % 3 * 260,
         y: 28 + Math.floor(index / 3) * 230,
-        columns: table.columns
+        columns: table.columns,
+        ...(table.layerName === "bronze" ? { source_system: table.sourceSystem } : {})
       });
     }
     const serializedArchitecture = JSON.stringify(updatedArchitecture);

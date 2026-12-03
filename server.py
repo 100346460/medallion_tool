@@ -50,6 +50,7 @@ def initial_document():
                 "id": customer_id,
                 "name": "Customer",
                 "source": "Salesforce",
+                "source_systems": ["Salesforce"],
                 "description": "Customer and account data",
                 "layers": {
                     "bronze": layer([
@@ -83,6 +84,7 @@ def initial_document():
                 "id": order_id,
                 "name": "Orders",
                 "source": "Shopify",
+                "source_systems": ["Shopify"],
                 "description": "Order lifecycle and fulfillment data",
                 "layers": {
                     "bronze": layer([
@@ -100,6 +102,7 @@ def initial_document():
                 "id": product_id,
                 "name": "Product",
                 "source": "Product catalog",
+                "source_systems": ["Product catalog"],
                 "description": "Product catalog and inventory",
                 "layers": {"bronze": layer(), **silver_layers(), "gold": layer()},
             },
@@ -135,40 +138,6 @@ def initialize_database():
 
 def build_sttm_workbook(document):
     workbook = Workbook()
-    overview = workbook.active
-    overview.title = "Overview"
-    mappings = workbook.create_sheet("Column Mappings")
-    catalog = workbook.create_sheet("Table & Column Catalog")
-
-    header_fill = PatternFill("solid", fgColor="30343D")
-    header_font = Font(color="FFFFFF", bold=True)
-    title_font = Font(size=16, bold=True, color="30343D")
-    section_font = Font(bold=True, color="30343D")
-
-    def safe_value(value):
-        if value is None:
-            return ""
-        if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
-            return "'" + value
-        return value
-
-    def write_header(sheet, headers):
-        sheet.append(headers)
-        for cell in sheet[1]:
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = Alignment(vertical="center", wrap_text=True)
-        sheet.row_dimensions[1].height = 32
-        sheet.freeze_panes = "A2"
-        sheet.auto_filter.ref = f"A1:{get_column_letter(len(headers))}1"
-
-    def finish_sheet(sheet, widths):
-        for index, width in enumerate(widths, start=1):
-            sheet.column_dimensions[get_column_letter(index)].width = width
-        for row in sheet.iter_rows(min_row=2):
-            for cell in row:
-                cell.alignment = Alignment(vertical="top", wrap_text=True)
-
     layer_labels = {
         "bronze": "Bronze",
         "silver_standardized": "Silver standardized",
@@ -176,173 +145,85 @@ def build_sttm_workbook(document):
         "gold": "Gold",
     }
     layer_order = ("bronze", "silver_standardized", "silver_integrated", "gold")
+    headers = [
+        "domain", "layer", "source_system", "table_name", "table_description", "column_name", "data_type",
+        "column_description", "is_primary_key", "is_foreign_key", "is_cde", "is_nullable",
+        "source_tables", "source_columns", "transformation_applied", "transformation_sql",
+    ]
     domains_by_id = {domain["id"]: domain for domain in document["domains"]}
-    table_index = {}
-    table_counts = {layer: 0 for layer in layer_order}
-    column_count = 0
-    relationship_count = 0
+    tables_by_reference = {}
     for domain in document["domains"]:
         for layer in layer_order:
-            layer_data = domain["layers"][layer]
-            table_counts[layer] += len(layer_data["tables"])
-            relationship_count += len(layer_data["relationships"])
-            for table in layer_data["tables"]:
-                table_index[(domain["id"], layer, table["id"])] = (domain, table)
-                column_count += len(table["columns"])
+            for table in domain["layers"][layer]["tables"]:
+                tables_by_reference[(domain["id"], layer, table["id"])] = (domain, table)
 
-    overview["A1"] = "Medallion Studio — STTM Export"
-    overview["A1"].font = title_font
-    overview.merge_cells("A1:D1")
-    overview["A3"] = "Exported at (UTC)"
-    overview["B3"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    overview["A4"] = "Scope"
-    overview["B4"] = "Current saved architecture"
-    overview["A6"] = "Architecture summary"
-    overview["A6"].font = section_font
-    overview["A7"] = "Metric"
-    overview["B7"] = "Count"
-    for cell in overview[7][:2]:
-        cell.fill = header_fill
-        cell.font = header_font
-    for row_index, (label, count) in enumerate([
-        ("Domains", len(document["domains"])),
-        ("Tables", sum(table_counts.values())),
-        ("Columns", column_count),
-        ("ERD relationships (not column lineage)", relationship_count),
-    ], start=8):
-        overview.cell(row_index, 1, label)
-        overview.cell(row_index, 2, count)
-    overview["A14"] = "Layer"
-    overview["B14"] = "Tables"
-    for cell in overview[14][:2]:
-        cell.fill = header_fill
-        cell.font = header_font
-    for row_index, layer in enumerate(layer_order, start=15):
-        overview.cell(row_index, 1, layer_labels[layer])
-        overview.cell(row_index, 2, table_counts[layer])
-    overview["D6"] = "How to read this workbook"
-    overview["D6"].font = section_font
-    overview["D7"] = "Column Mappings contains one row per source-column mapping. Table-level lineage is shown when a source table is selected without a specific source column. Target columns with no recorded source are marked Unmapped."
-    overview["D7"].alignment = Alignment(wrap_text=True, vertical="top")
-    overview["D9"] = "The catalog includes all domains and layers. ERD relationship definitions are separate from source-to-target column lineage."
-    overview["D9"].alignment = Alignment(wrap_text=True, vertical="top")
-    overview.column_dimensions["A"].width = 38
-    overview.column_dimensions["B"].width = 27
-    overview.column_dimensions["C"].width = 4
-    overview.column_dimensions["D"].width = 75
-    overview.row_dimensions[7].height = 24
-    overview.row_dimensions[8].height = 56
-    overview.row_dimensions[10].height = 38
-    overview.freeze_panes = "A7"
-
-    mapping_headers = [
-        "Domain", "Source Layer", "Target Layer", "Target Table", "Target Table Description",
-        "Target Column", "Target Type", "Target PK", "Target FK", "Target Nullable",
-        "Mapping Type", "Source Domain", "Source Layer", "Source Table", "Source Column",
-        "Source Type", "Transformation Applied", "Transformation SQL",
-    ]
-    write_header(mappings, mapping_headers)
-    catalog_headers = [
-        "Domain", "Layer", "Table", "Table Description", "Column", "Data Type",
-        "Primary Key", "Foreign Key", "Nullable", "Column Description", "Source Tables",
-        "Source Columns", "Transformation Applied", "Transformation SQL",
-    ]
-    write_header(catalog, catalog_headers)
-
-    def source_description(reference, include_column=False):
-        key = (reference.get("domain_id"), reference.get("layer"), reference.get("table_id"))
-        source_entry = table_index.get(key)
-        if not source_entry:
-            return "", "", "", ""
-        source_domain, source_table = source_entry
-        source_column = None
-        if include_column:
+    def reference_label(reference, column=None):
+        key = (reference["domain_id"], reference["layer"], reference["table_id"])
+        source_domain = domains_by_id.get(reference["domain_id"])
+        source_entry = tables_by_reference.get(key)
+        if not source_domain or not source_entry:
+            return ""
+        source_table = source_entry[1]
+        label = f"{source_domain['name']} / {reference['layer']} / {source_table['name']}"
+        if column:
             source_column = next(
-                (item for item in source_table["columns"] if item["id"] == reference.get("column_id")),
+                (item for item in source_table["columns"] if item["id"] == reference["column_id"]),
                 None,
             )
-        return (
-            source_domain["name"],
-            layer_labels.get(key[1], key[1]),
-            source_table["name"],
-            source_column,
-        )
+            if not source_column:
+                return ""
+            label += f" / {source_column['name']}"
+        return label
 
-    mapping_rows = 0
-    for domain in document["domains"]:
-        for layer in layer_order[1:]:
+    widths = [22, 24, 24, 26, 38, 26, 18, 38, 16, 16, 15, 54, 60, 42, 60]
+    for sheet_index, layer in enumerate(layer_order):
+        sheet = workbook.active if sheet_index == 0 else workbook.create_sheet()
+        sheet.title = layer_labels[layer]
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.fill = PatternFill("solid", fgColor="30343D")
+            cell.font = Font(color="FFFFFF", bold=True)
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+        sheet.row_dimensions[1].height = 32
+        sheet.freeze_panes = "A2"
+        for index, width in enumerate(widths, start=1):
+            sheet.column_dimensions[get_column_letter(index)].width = width
+
+        for domain in document["domains"]:
             for table in domain["layers"][layer]["tables"]:
                 for column in table["columns"]:
-                    source_tables = column.get("source_tables", [])
-                    source_columns = column.get("source_columns", [])
-                    column_table_keys = {
-                        (ref.get("domain_id"), ref.get("layer"), ref.get("table_id"))
-                        for ref in source_columns
-                    }
-                    common = [
-                        domain["name"], "", layer_labels[layer], table["name"], table.get("description", ""),
-                        column["name"], column.get("type", ""), bool(column.get("pk")), bool(column.get("fk")),
-                        column.get("nullable", True), "", "", "", "", "", "",
-                        column.get("transformation_applied", ""), column.get("transformation_sql", ""),
-                    ]
-                    if source_columns:
-                        for reference in source_columns:
-                            source_domain, source_layer, source_table, source_column = source_description(reference, True)
-                            values = list(common)
-                            values[1] = source_layer
-                            values[10] = "Column mapping"
-                            values[11:16] = [
-                                source_domain, source_layer, source_table,
-                                source_column.get("name", "") if source_column else "",
-                                source_column.get("type", "") if source_column else "",
-                            ]
-                            mappings.append([safe_value(value) for value in values])
-                            mapping_rows += 1
-                    for reference in source_tables:
-                        key = (reference.get("domain_id"), reference.get("layer"), reference.get("table_id"))
-                        if key in column_table_keys:
-                            continue
-                        source_domain, source_layer, source_table, _ = source_description(reference)
-                        values = list(common)
-                        values[1] = source_layer
-                        values[10] = "Table-level lineage"
-                        values[11:15] = [source_domain, source_layer, source_table, ""]
-                        mappings.append([safe_value(value) for value in values])
-                        mapping_rows += 1
-                    if not source_columns and not source_tables:
-                        values = list(common)
-                        values[10] = "Unmapped"
-                        mappings.append([safe_value(value) for value in values])
-                        mapping_rows += 1
-
-    for domain in document["domains"]:
-        for layer in layer_order:
-            for table in domain["layers"][layer]["tables"]:
-                for column in table["columns"]:
-                    source_table_labels = []
-                    for reference in column.get("source_tables", []):
-                        source_domain, source_layer, source_table, _ = source_description(reference)
-                        source_table_labels.append(f"{source_domain} / {source_layer} / {source_table}")
-                    source_column_labels = []
-                    for reference in column.get("source_columns", []):
-                        source_domain, source_layer, source_table, source_column = source_description(reference, True)
-                        source_column_labels.append(
-                            f"{source_domain} / {source_layer} / {source_table} / "
-                            f"{source_column.get('name', '') if source_column else ''}"
-                        )
                     values = [
-                        domain["name"], layer_labels[layer], table["name"], table.get("description", ""),
-                        column["name"], column.get("type", ""), bool(column.get("pk")), bool(column.get("fk")),
-                        column.get("nullable", True), column.get("description", ""),
-                        "; ".join(source_table_labels), "; ".join(source_column_labels),
-                        column.get("transformation_applied", ""), column.get("transformation_sql", ""),
+                        domain["name"],
+                        layer,
+                        table.get("source_system", "") if layer == "bronze" else "",
+                        table["name"],
+                        table.get("description", ""),
+                        column["name"],
+                        column.get("type", ""),
+                        column.get("description", ""),
+                        str(bool(column.get("pk", False))).lower(),
+                        str(bool(column.get("fk", False))).lower(),
+                        str(bool(column.get("cde", False))).lower(),
+                        str(bool(column.get("nullable", True))).lower(),
+                        "; ".join(
+                            reference_label(reference)
+                            for reference in column.get("source_tables", [])
+                        ),
+                        "; ".join(
+                            reference_label(reference, column=True)
+                            for reference in column.get("source_columns", [])
+                        ),
+                        column.get("transformation_applied", ""),
+                        column.get("transformation_sql", ""),
                     ]
-                    catalog.append([safe_value(value) for value in values])
+                    sheet.append(["" if value is None else value for value in values])
 
-    finish_sheet(mappings, [22, 23, 23, 26, 34, 24, 16, 12, 12, 15, 23, 22, 23, 26, 24, 16, 40, 50])
-    finish_sheet(catalog, [22, 23, 26, 36, 24, 16, 12, 12, 12, 34, 48, 48, 40, 50])
-    mappings.auto_filter.ref = f"A1:{get_column_letter(len(mapping_headers))}{max(mapping_rows + 1, 1)}"
-    catalog.auto_filter.ref = f"A1:{get_column_letter(len(catalog_headers))}{catalog.max_row}"
+        sheet.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{sheet.max_row}"
+        for row in sheet.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
 
     output = io.BytesIO()
     workbook.save(output)
@@ -572,6 +453,19 @@ def normalize_document(document):
     if not isinstance(document, dict) or not isinstance(document.get("domains"), list):
         return document
     for domain in document["domains"]:
+        if not isinstance(domain, dict):
+            continue
+        source_systems = domain.get("source_systems")
+        if source_systems is None:
+            legacy_source = domain.get("source", "")
+            source_systems = re.split(r"[,\r\n]+", legacy_source) if isinstance(legacy_source, str) else []
+        elif isinstance(source_systems, str):
+            source_systems = re.split(r"[,\r\n]+", source_systems)
+        if isinstance(source_systems, list):
+            domain["source_systems"] = list(dict.fromkeys(
+                item.strip() for item in source_systems if isinstance(item, str) and item.strip()
+            ))
+            domain["source"] = ", ".join(domain["source_systems"])
         layers = domain.get("layers") if isinstance(domain, dict) else None
         if not isinstance(layers, dict):
             continue
@@ -593,6 +487,11 @@ def normalize_document(document):
                 )
         layers.setdefault("silver_standardized", {"tables": [], "relationships": []})
         layers.setdefault("silver_integrated", {"tables": [], "relationships": []})
+        if isinstance(layers.get("bronze"), dict) and domain.get("source_systems"):
+            default_source = domain["source_systems"][0]
+            for table in layers["bronze"].get("tables", []):
+                if isinstance(table, dict) and not table.get("source_system"):
+                    table["source_system"] = default_source
     return document
 
 
@@ -606,6 +505,14 @@ def validate_document(document):
     for domain in document["domains"]:
         if not isinstance(domain, dict) or not domain.get("id") or not domain.get("name"):
             raise ValueError("Every domain must have an id and name.")
+        source_systems = domain.get("source_systems")
+        if not isinstance(source_systems, list) or any(
+            not isinstance(source, str) or not source.strip() for source in source_systems
+        ):
+            raise ValueError("Every domain's source_systems must be a list of non-empty names.")
+        normalized_sources = [source.strip().casefold() for source in source_systems]
+        if len(normalized_sources) != len(set(normalized_sources)):
+            raise ValueError("Source system names must be unique within a domain.")
         if domain["id"] in domain_ids:
             raise ValueError("Domain ids must be unique.")
         domain_ids.add(domain["id"])
@@ -622,6 +529,10 @@ def validate_document(document):
             for table in layer["tables"]:
                 if not isinstance(table, dict) or not table.get("id") or not table.get("name") or not isinstance(table.get("columns"), list):
                     raise ValueError("Every table must have an id, name, and columns list.")
+                if layer_name == "bronze":
+                    source_system = table.get("source_system")
+                    if not isinstance(source_system, str) or not source_system.strip() or source_system.strip().casefold() not in normalized_sources:
+                        raise ValueError("Every Bronze table source_system must match one of its domain's source systems.")
                 if table["id"] in table_ids:
                     raise ValueError("Table ids must be unique within a layer.")
                 table_ids.add(table["id"])
