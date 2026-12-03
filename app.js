@@ -125,6 +125,7 @@ function render() {
   const domain = currentDomain();
   renderDomains();
   renderArchitectureOverview();
+  $("#copy-layer").disabled = !domain;
   $("#breadcrumb-domain").textContent = domain?.name ?? "No domains";
   $("#domain-title").textContent = domain?.name ?? "Create your first domain";
   $("#domain-subtitle").textContent = domain?.source ? `Source · ${domain.source}` : "Organize your data models across the medallion layers.";
@@ -193,7 +194,7 @@ function renderArchitectureOverview() {
 
   const grid = $("#architecture-grid");
   if (!domains.length) {
-    grid.innerHTML = '<div class="architecture-empty"><strong>No data domains yet</strong><p>Add a domain to start mapping its flow through Bronze, Silver, and Gold.</p><button class="button button-primary" id="empty-overview-add-domain">＋ Add your first domain</button></div>';
+    grid.innerHTML = '<div class="architecture-empty"><strong>No data domains yet</strong><p>Add a domain to start mapping its flow from source systems through Bronze, Silver, and Gold.</p><button class="button button-primary" id="empty-overview-add-domain">＋ Add your first domain</button></div>';
     $("#empty-overview-add-domain").addEventListener("click", () => openDomainModal());
     return;
   }
@@ -205,10 +206,11 @@ function renderArchitectureOverview() {
     ["gold", "Gold", "Business-ready"]
   ];
   const headers = layerHeaders.map(([layer, name, subtitle]) => `<div class="overview-column-header ${layer}"><span class="layer-symbol ${layer.startsWith("silver_") ? "silver" : layer}-symbol">◈</span><span><strong>${name}</strong><small>${subtitle}</small></span></div>`);
-  const header = `<div class="overview-grid-header"><div class="overview-domain-header">DATA DOMAIN</div>${headers.map((item, index) => `${item}${index < headers.length - 1 ? '<div class="overview-header-flow" aria-hidden="true"></div>' : ""}`).join("")}</div>`;
+  const header = `<div class="overview-grid-header"><div class="overview-domain-header">DATA DOMAIN</div><div class="overview-column-header source-system"><span class="layer-symbol">⌘</span><span><strong>Source System</strong><small>Origin of data</small></span></div><div class="overview-header-flow" aria-hidden="true"></div>${headers.map((item, index) => `${item}${index < headers.length - 1 ? '<div class="overview-header-flow" aria-hidden="true"></div>' : ""}`).join("")}</div>`;
   const rows = domains.map((domain, index) => {
     const total = Object.values(domain.layers).reduce((count, layer) => count + layer.tables.length, 0);
-    const domainCell = `<div class="overview-domain-cell"><div class="overview-domain-identity"><span class="domain-glyph">${["◉", "◌", "◇", "▦"][index % 4]}</span><span><strong>${esc(domain.name)}</strong><small>${esc(domain.source || "No source specified")}</small></span></div><span class="overview-domain-total">${total} table${total === 1 ? "" : "s"}</span></div>`;
+    const domainCell = `<div class="overview-domain-cell"><div class="overview-domain-identity"><span class="domain-glyph">${["◉", "◌", "◇", "▦"][index % 4]}</span><span><strong>${esc(domain.name)}</strong></span></div><span class="overview-domain-total">${total} table${total === 1 ? "" : "s"}</span></div>`;
+    const sourceCell = `<div class="overview-source-system"><span class="overview-source-icon">⌘</span><strong>${esc(domain.source || "Not specified")}</strong></div>`;
     const layerCell = layer => {
       const model = domain.layers[layer];
       const tables = model.tables;
@@ -217,7 +219,7 @@ function renderArchitectureOverview() {
       const empty = tables.length ? "" : '<span class="overview-no-tables">No tables modeled</span>';
       return `<button type="button" class="overview-layer ${layer}${layer.startsWith("silver_") ? " silver" : ""}${tables.length ? "" : " is-empty"}" data-domain="${esc(domain.id)}" data-layer="${layer}" aria-label="Open ${esc(domain.name)} ${layerLabels[layer]} ERD, ${tables.length} table${tables.length === 1 ? "" : "s"}, ${model.relationships.length} relationship${model.relationships.length === 1 ? "" : "s"}"><span class="overview-layer-meta"><strong>${tables.length} table${tables.length === 1 ? "" : "s"}</strong><span>${model.relationships.length} rel.</span></span><span class="overview-table-list">${names}${more}${empty}</span><span class="overview-open-label">Open ERD <span aria-hidden="true">↗</span></span></button>`;
     };
-    return `<div class="overview-row">${domainCell}${layerCell("bronze")}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("silver_standardized")}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("silver_integrated")}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("gold")}</div>`;
+    return `<div class="overview-row">${domainCell}${sourceCell}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("bronze")}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("silver_standardized")}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("silver_integrated")}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("gold")}</div>`;
   }).join("");
   grid.innerHTML = `${header}${rows}`;
 }
@@ -625,6 +627,138 @@ function openDomainModal(domain = null) {
     $("#modal-root").innerHTML = "";
     mutateAndRender();
   });
+}
+
+function openCopyLayerModal() {
+  const currentIndex = layerOrder.indexOf(state.layer);
+  const targetLayer = state.layer === "bronze"
+    ? layerOrder[Math.min(currentIndex + 1, layerOrder.length - 1)]
+    : state.layer;
+  const domainOptions = state.architecture.domains.map(domain => (
+    `<option value="${esc(domain.id)}">${esc(domain.name)}</option>`
+  )).join("");
+  const layerOptions = layerOrder.map(layer => (
+    `<option value="${layer}">${esc(layerLabels[layer])}</option>`
+  )).join("");
+  const content = `<p class="copy-layer-intro">Copy every table, column, relationship, and table position from one layer into another. Column metadata, including keys, descriptions, lineage, and transformations, is copied too.</p><div class="form-row"><div><label class="field-label" for="copy-source-domain">Copy from domain</label><select class="field-select" id="copy-source-domain" name="source_domain" required>${domainOptions}</select></div><div><label class="field-label" for="copy-source-layer">Source layer</label><select class="field-select" id="copy-source-layer" name="source_layer" required>${layerOptions}</select></div></div><div class="form-row"><div><label class="field-label" for="copy-target-domain">Destination domain</label><select class="field-select" id="copy-target-domain" name="target_domain" required>${domainOptions}</select></div><div><label class="field-label" for="copy-target-layer">Destination layer</label><select class="field-select" id="copy-target-layer" name="target_layer" required>${layerOptions}</select></div></div><div class="copy-layer-warning" id="copy-layer-warning" role="alert"></div>`;
+  showModal("Copy tables to another layer", content, async form => {
+    const sourceDomainId = form.get("source_domain");
+    const sourceLayerName = form.get("source_layer");
+    const targetDomainId = form.get("target_domain");
+    const targetLayerName = form.get("target_layer");
+    if (sourceDomainId === targetDomainId && sourceLayerName === targetLayerName) {
+      throw new Error("Choose a different destination from the source layer.");
+    }
+
+    await state.saveQueue;
+    if (state.lastSaveError) throw new Error("The current architecture has unsaved changes. Resolve the save error before copying a layer.");
+
+    const sourceDomain = state.architecture.domains.find(domain => domain.id === sourceDomainId);
+    const targetDomain = state.architecture.domains.find(domain => domain.id === targetDomainId);
+    const source = sourceDomain?.layers[sourceLayerName];
+    const target = targetDomain?.layers[targetLayerName];
+    if (!sourceDomain || !targetDomain || !source || !target) {
+      throw new Error("The selected source or destination layer no longer exists.");
+    }
+    const copiedLayer = JSON.parse(JSON.stringify(source));
+    const copiedTableIds = new Set(copiedLayer.tables.map(table => table.id));
+    const copiedTablesById = new Map(copiedLayer.tables.map(table => [table.id, table]));
+    const copiedColumnsByTable = new Map(copiedLayer.tables.map(table => [
+      table.id,
+      new Set(table.columns.map(column => column.id))
+    ]));
+    const targetLayerIndex = layerOrder.indexOf(targetLayerName);
+    for (const table of copiedLayer.tables) {
+      for (const column of table.columns) {
+        const sourceTables = column.source_tables ?? [];
+        for (const reference of sourceTables) {
+          if (!layerOrder.includes(reference.layer) || layerOrder.indexOf(reference.layer) > targetLayerIndex) {
+            throw new Error("The copied column lineage points to a later layer. Choose a destination that is the same or later than its source references.");
+          }
+          if (reference.domain_id === targetDomainId && reference.layer === targetLayerName
+              && reference.table_id === table.id) {
+            throw new Error(`The copied table "${table.name}" has a source reference to itself in the destination layer.`);
+          }
+          const referencedTable = reference.domain_id === targetDomainId && reference.layer === targetLayerName
+            ? copiedTablesById.get(reference.table_id)
+            : state.architecture.domains.find(domain => domain.id === reference.domain_id)
+              ?.layers[reference.layer]?.tables.find(candidate => candidate.id === reference.table_id);
+          if (!referencedTable) {
+            throw new Error("The copied column lineage points to a table that will not exist in the destination architecture.");
+          }
+        }
+        for (const reference of column.source_columns ?? []) {
+          if (!sourceTables.some(sourceReference => (
+            sourceReference.domain_id === reference.domain_id
+            && sourceReference.layer === reference.layer
+            && sourceReference.table_id === reference.table_id
+          ))) {
+            throw new Error("The copied column lineage is missing a source table reference.");
+          }
+          const referencedTable = reference.domain_id === targetDomainId && reference.layer === targetLayerName
+            ? copiedTablesById.get(reference.table_id)
+            : state.architecture.domains.find(domain => domain.id === reference.domain_id)
+              ?.layers[reference.layer]?.tables.find(candidate => candidate.id === reference.table_id);
+          if (!layerOrder.includes(reference.layer) || layerOrder.indexOf(reference.layer) > targetLayerIndex
+              || !referencedTable?.columns.some(candidate => candidate.id === reference.column_id)) {
+            throw new Error("The copied column lineage points to a column that will not exist in the destination architecture.");
+          }
+        }
+      }
+    }
+    const brokenReferences = [];
+    for (const domain of state.architecture.domains) {
+      for (const layer of layerOrder) {
+        if (domain.id === targetDomainId && layer === targetLayerName) continue;
+        for (const table of domain.layers[layer].tables) {
+          for (const column of table.columns) {
+            for (const reference of column.source_tables ?? []) {
+              if (reference.domain_id === targetDomainId && reference.layer === targetLayerName
+                  && !copiedTableIds.has(reference.table_id)) {
+                brokenReferences.push(`${table.name}.${column.name}`);
+              }
+            }
+            for (const reference of column.source_columns ?? []) {
+              if (reference.domain_id === targetDomainId && reference.layer === targetLayerName
+                  && !copiedColumnsByTable.get(reference.table_id)?.has(reference.column_id)) {
+                brokenReferences.push(`${table.name}.${column.name}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    if (brokenReferences.length) {
+      throw new Error(`Cannot replace this layer because ${brokenReferences.length} existing column lineage reference${brokenReferences.length === 1 ? "" : "s"} would point to missing tables or columns. Update those references first.`);
+    }
+
+    target.tables = copiedLayer.tables;
+    target.relationships = copiedLayer.relationships;
+    state.domainId = targetDomainId;
+    state.layer = targetLayerName;
+    state.selectedTableId = null;
+    mutateAndRender();
+  }, "Replace destination");
+
+  const root = $("#modal-root");
+  const sourceDomainSelect = $("#copy-source-domain", root);
+  const sourceLayerSelect = $("#copy-source-layer", root);
+  const targetDomainSelect = $("#copy-target-domain", root);
+  const targetLayerSelect = $("#copy-target-layer", root);
+  const warning = $("#copy-layer-warning", root);
+  sourceDomainSelect.value = state.domainId;
+  sourceLayerSelect.value = "bronze";
+  targetDomainSelect.value = state.domainId;
+  targetLayerSelect.value = targetLayer;
+  const updateWarning = () => {
+    const target = state.architecture.domains.find(domain => domain.id === targetDomainSelect.value);
+    const layer = target?.layers[targetLayerSelect.value];
+    const tableCount = layer?.tables.length ?? 0;
+    const relationshipCount = layer?.relationships.length ?? 0;
+    warning.innerHTML = `<strong>This will replace everything in ${esc(target?.name ?? "the destination")} / ${esc(layerLabels[targetLayerSelect.value])}.</strong><span>The destination currently has ${tableCount} table${tableCount === 1 ? "" : "s"} and ${relationshipCount} relationship${relationshipCount === 1 ? "" : "s"}. All will be removed and replaced with the source layer's contents.</span>`;
+  };
+  [targetDomainSelect, targetLayerSelect].forEach(select => select.addEventListener("change", updateWarning));
+  updateWarning();
 }
 
 function openTableModal(table = null) {
@@ -1197,6 +1331,7 @@ $("#silver-flow-view").addEventListener("click", event => {
 });
 $("#add-relationship").addEventListener("click", openRelationshipModal);
 $("#manage-relationships").addEventListener("click", openRelationshipManager);
+$("#copy-layer").addEventListener("click", openCopyLayerModal);
 $("#fit-diagram").addEventListener("click", () => {
   const tables = currentLayer()?.tables ?? [];
   tables.forEach((table, index) => { table.x = 28 + index % 3 * 260; table.y = 25 + Math.floor(index / 3) * 230; });

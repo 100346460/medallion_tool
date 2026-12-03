@@ -82,6 +82,7 @@
             <div class="diagram-title"><span class="diagram-icon">▦</span><strong>Entity relationship diagram</strong><span class="diagram-divider"></span><span id="diagram-summary">0 tables · 0 relationships</span></div>
             <div class="toolbar-actions">
               <button class="button button-outline" id="import-csv" title="Import tables from CSV">⇧ <span>Import CSV</span></button>
+              <button class="button button-outline" id="copy-layer" title="Copy tables and relationships from another layer" aria-label="Copy tables and relationships from another layer">⧉ <span>Copy layer</span></button>
               <button class="button button-outline" id="add-relationship" title="Connect two tables">↗ <span>Relationship</span></button>
               <button class="button button-outline" id="manage-relationships" title="View or remove relationships" aria-label="Manage relationships">≡ <span>Manage</span><span class="relationship-toolbar-count" id="relationship-count">0</span></button>
               <button class="button button-outline" id="fit-diagram" title="Fit diagram to view">⌗ <span>Fit view</span></button>
@@ -152,7 +153,7 @@
             <button class="button button-quiet" id="overview-add-domain">＋ Add domain</button>
           </div>
           <div class="architecture-summary" id="architecture-summary"></div>
-          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Arrows show Bronze → Silver standardized → Silver integrated → Gold progression within each domain; they do not imply table-level lineage.</div>
+          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Source System identifies each domain's upstream origin. Arrows show Source System → Bronze → Silver standardized → Silver integrated → Gold progression; they do not imply table-level lineage.</div>
           <div class="architecture-grid-scroll" id="architecture-grid-scroll">
             <div class="architecture-grid" id="architecture-grid"></div>
           </div>
