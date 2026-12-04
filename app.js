@@ -12,13 +12,24 @@ const layerLabels = {
 };
 const layerOrder = ["bronze", "silver_standardized", "silver_integrated", "gold"];
 
-const state = { architecture: null, domainId: null, layer: "bronze", selectedTableId: null, silverFlow: false, silverFlowSelected: null, view: "designer", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
+const state = { architecture: null, domainId: null, layer: "bronze", selectedTableId: null, expandedTableId: null, silverFlow: false, silverFlowSelected: null, view: "designer", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
 const $ = (selector, root = document) => root.querySelector(selector);
 const makeId = () => crypto.randomUUID();
 const currentDomain = () => state.architecture.domains.find(domain => domain.id === state.domainId);
 const currentLayer = () => currentDomain()?.layers[state.layer];
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
 const titleCase = value => value.charAt(0).toUpperCase() + value.slice(1);
+
+function taskLinkUrl(value) {
+  const link = typeof value === "string" ? value.trim() : "";
+  if (!link) return null;
+  try {
+    const url = new URL(link);
+    return ["http:", "https:"].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 function sourceTableEntries(layerName, excludedTableId = null) {
   const maxLayer = layerOrder.indexOf(layerName);
@@ -366,6 +377,17 @@ function render() {
   $("#breadcrumb-domain").textContent = domain?.name ?? "No domains";
   $("#domain-title").textContent = domain?.name ?? "Create your first domain";
   $("#domain-subtitle").textContent = domain?.source_systems?.length ? `Source systems · ${domain.source_systems.join(", ")}` : "Organize your data models across the medallion layers.";
+  const taskLinkText = typeof domain?.task_link === "string" ? domain.task_link.trim() : "";
+  const taskLinkHref = taskLinkUrl(taskLinkText);
+  const taskLinkContent = taskLinkHref
+    ? `<a class="domain-task-link-value" href="${esc(taskLinkHref)}" target="_blank" rel="noopener noreferrer" title="${esc(taskLinkText)}">Open Jira ticket ↗</a>`
+    : taskLinkText
+      ? '<span class="domain-task-link-invalid" title="Edit the domain to replace this invalid link">Invalid link</span>'
+      : '<span class="domain-task-link-empty">No link added</span>';
+  $("#domain-task-link").innerHTML = domain
+    ? `<div class="domain-task-link"><span class="domain-task-link-label">Task link</span>${taskLinkContent}<button type="button" id="domain-task-link-edit" class="domain-task-link-edit" aria-label="${taskLinkHref ? "Edit" : "Add"} task link for ${esc(domain.name)}">${taskLinkHref ? "Edit" : "Add link"}</button></div>`
+    : "";
+  if (domain) $("#domain-task-link-edit").addEventListener("click", () => openDomainModal(domain));
   $("#layer-description").textContent = layerInfo[state.layer];
   $("#empty-layer").textContent = state.layer;
   document.querySelectorAll(".layer-tab").forEach(tab => tab.classList.toggle("active", tab.dataset.layer === state.layer));
@@ -476,14 +498,31 @@ function renderDiagram() {
   canvas.querySelectorAll(".table-card").forEach(card => card.remove());
   tables.forEach((table, index) => {
     const card = document.createElement("article");
-    card.className = `table-card${state.selectedTableId === table.id ? " selected" : ""}`;
+    const expanded = state.expandedTableId === table.id;
+    card.className = `table-card${state.selectedTableId === table.id ? " selected" : ""}${expanded ? " expanded" : ""}`;
     card.dataset.id = table.id;
     card.style.left = `${table.x ?? 30 + (index % 3) * 260}px`;
     card.style.top = `${table.y ?? 28 + Math.floor(index / 3) * 230}px`;
-    const columns = table.columns.slice(0, 7).map(column => `<div class="column-row" role="button" tabindex="0" data-column-id="${esc(column.id)}" title="View lineage for ${esc(column.name)}"><span class="key-badge ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<span class="column-name">${esc(column.name)}</span><span class="column-type">${esc(column.type)}</span></div>`).join("");
-    card.innerHTML = `<div class="table-card-head"><span class="table-type-icon">▤</span><span class="table-name">${esc(table.name)}</span><button class="table-menu" title="Edit table" aria-label="Edit table">···</button></div>${state.layer === "bronze" && table.source_system ? `<div class="table-source-system-label">⌘ ${esc(table.source_system)}</div>` : ""}${columns}${table.columns.length > 7 ? `<div class="column-row"><span class="key-badge empty"></span><span class="column-name">+ ${table.columns.length - 7} more columns</span></div>` : ""}<div class="table-card-foot">${table.columns.length} column${table.columns.length === 1 ? "" : "s"}</div>`;
+    const visibleColumns = expanded ? table.columns : table.columns.slice(0, 7);
+    const columns = visibleColumns.map(column => `<div class="column-row" role="${expanded ? "group" : "button"}" tabindex="0" ${expanded ? `aria-label="Column ${esc(column.name)}; press Enter to view lineage"` : ""} data-column-id="${esc(column.id)}" title="View lineage for ${esc(column.name)}">${expanded ? '<span class="column-drag-handle" aria-hidden="true" title="Drag to reorder">⠿</span>' : ""}<span class="key-badge ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<span class="column-name">${esc(column.name)}</span><span class="column-type">${esc(column.type)}</span>${expanded ? `<button type="button" class="column-delete" title="Delete column" aria-label="Delete column ${esc(column.name)}">🗑</button>` : ""}</div>`).join("");
+    const expandLabel = expanded ? `Collapse ${table.name} columns` : `Expand ${table.name} to show all columns`;
+    card.innerHTML = `<div class="table-card-head"><span class="table-type-icon">▤</span><span class="table-name">${esc(table.name)}</span><button class="table-expand" type="button" aria-expanded="${expanded}" title="${esc(expandLabel)}" aria-label="${esc(expandLabel)}">${expanded ? "⌃" : "⌄"}</button><button class="table-menu" title="Edit table" aria-label="Edit table">···</button></div>${state.layer === "bronze" && table.source_system ? `<div class="table-source-system-label">⌘ ${esc(table.source_system)}</div>` : ""}${columns}${!expanded && table.columns.length > 7 ? `<div class="column-row"><span class="key-badge empty"></span><span class="column-name">+ ${table.columns.length - 7} more columns</span></div>` : ""}<div class="table-card-foot">${table.columns.length} column${table.columns.length === 1 ? "" : "s"}</div>`;
     card.addEventListener("click", event => {
+      if (card.dataset.tableDragged) { delete card.dataset.tableDragged; return; }
+      if (card.dataset.columnReordered) { delete card.dataset.columnReordered; return; }
       if (event.target.closest(".table-menu")) { openTableModal(table); return; }
+      if (event.target.closest(".table-expand, .table-card-head")) {
+        state.selectedTableId = table.id;
+        state.expandedTableId = expanded ? null : table.id;
+        renderDiagram();
+        return;
+      }
+      if (event.target.closest(".column-delete")) {
+        const column = table.columns.find(item => item.id === event.target.closest(".column-row").dataset.columnId);
+        if (column) deleteTableColumn(table, column);
+        return;
+      }
+      if (event.target.closest(".column-drag-handle")) return;
       const columnRow = event.target.closest(".column-row[data-column-id]");
       if (columnRow) {
         openColumnLineage(currentDomain().id, state.layer, table.id, columnRow.dataset.columnId);
@@ -493,11 +532,26 @@ function renderDiagram() {
       renderDiagram();
     });
     card.addEventListener("keydown", event => {
-      if (!event.target.matches(".column-row[data-column-id]") || !["Enter", " "].includes(event.key)) return;
-      event.preventDefault();
-      openColumnLineage(currentDomain().id, state.layer, table.id, event.target.dataset.columnId);
+      if (!event.target.matches(".column-row[data-column-id]")) return;
+      if (expanded && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+        const targetRow = event.key === "ArrowUp" ? event.target.previousElementSibling : event.target.nextElementSibling;
+        if (targetRow?.matches(".column-row[data-column-id]")) {
+          event.preventDefault();
+          if (reorderTableColumns(card, table, event.target, targetRow, event.key === "ArrowUp")) {
+            event.target.focus();
+            save();
+            renderInspector();
+          }
+        }
+        return;
+      }
+      if (["Enter", " "].includes(event.key)) {
+        event.preventDefault();
+        openColumnLineage(currentDomain().id, state.layer, table.id, event.target.dataset.columnId);
+      }
     });
     attachDrag(card, table);
+    attachColumnReorder(card, table);
     canvas.append(card);
   });
   renderConnections();
@@ -728,8 +782,85 @@ function attachDrag(card, table) {
   card.addEventListener("pointerup", event => {
     if (!card.hasPointerCapture(event.pointerId)) return;
     card.releasePointerCapture(event.pointerId); card.classList.remove("dragging");
-    if (moved) save();
+    if (moved) {
+      card.dataset.tableDragged = "true";
+      setTimeout(() => delete card.dataset.tableDragged, 0);
+      save();
+    }
   });
+}
+
+function reorderTableColumns(card, table, sourceRow, targetRow, insertBefore) {
+  if (!targetRow || sourceRow === targetRow) return false;
+  const sourceIndex = table.columns.findIndex(column => column.id === sourceRow.dataset.columnId);
+  if (sourceIndex < 0) return false;
+  const originalOrder = table.columns.map(column => column.id);
+  const [column] = table.columns.splice(sourceIndex, 1);
+  const targetIndex = table.columns.findIndex(item => item.id === targetRow.dataset.columnId);
+  if (targetIndex < 0) {
+    table.columns.splice(sourceIndex, 0, column);
+    return false;
+  }
+  table.columns.splice(targetIndex + (insertBefore ? 0 : 1), 0, column);
+  if (table.columns.every((item, index) => item.id === originalOrder[index])) return false;
+
+  const rowsByColumnId = new Map([...card.querySelectorAll(".column-row[data-column-id]")].map(row => [row.dataset.columnId, row]));
+  const foot = $(".table-card-foot", card);
+  for (const item of table.columns) {
+    const row = rowsByColumnId.get(item.id);
+    if (row) card.insertBefore(row, foot);
+  }
+  return true;
+}
+
+function attachColumnReorder(card, table) {
+  let pending = null, draggedRow = null, dropTarget = null, insertBefore = false;
+  const clearDropTarget = () => card.querySelectorAll(".drop-before, .drop-after").forEach(row => row.classList.remove("drop-before", "drop-after"));
+  const finish = (event, shouldReorder) => {
+    if (!pending || event.pointerId !== pending.pointerId) return;
+    const changed = shouldReorder && draggedRow && dropTarget
+      ? reorderTableColumns(card, table, draggedRow, dropTarget, insertBefore)
+      : false;
+    if (pending.handle.hasPointerCapture(event.pointerId)) pending.handle.releasePointerCapture(event.pointerId);
+    draggedRow?.classList.remove("column-dragging");
+    clearDropTarget();
+    pending = null; draggedRow = null; dropTarget = null;
+    if (changed) {
+      card.dataset.columnReordered = "true";
+      setTimeout(() => delete card.dataset.columnReordered, 0);
+      save();
+      renderInspector();
+    }
+  };
+  card.addEventListener("pointerdown", event => {
+    const handle = event.target.closest(".column-drag-handle");
+    if (!handle || event.button !== 0) return;
+    const row = handle.closest(".column-row[data-column-id]");
+    if (!row) return;
+    event.preventDefault();
+    pending = { row, handle, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+    handle.setPointerCapture(event.pointerId);
+  });
+  card.addEventListener("pointermove", event => {
+    if (!pending || event.pointerId !== pending.pointerId) return;
+    if (!draggedRow) {
+      if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 4) return;
+      draggedRow = pending.row;
+      draggedRow.classList.add("column-dragging");
+    }
+    event.preventDefault();
+    clearDropTarget();
+    const targetRow = card.ownerDocument.elementFromPoint(event.clientX, event.clientY)?.closest(".column-row[data-column-id]") ?? null;
+    if (!targetRow || !card.contains(targetRow) || targetRow === draggedRow) {
+      dropTarget = null;
+      return;
+    }
+    dropTarget = targetRow;
+    insertBefore = event.clientY < targetRow.getBoundingClientRect().top + targetRow.offsetHeight / 2;
+    targetRow.classList.add(insertBefore ? "drop-before" : "drop-after");
+  });
+  card.addEventListener("pointerup", event => finish(event, true));
+  card.addEventListener("pointercancel", event => finish(event, false));
 }
 
 function save() {
@@ -857,10 +988,13 @@ async function openVersionHistory() {
 
 function openDomainModal(domain = null) {
   const existingSources = domain?.source_systems ?? (domain?.source ? [domain.source] : []);
-  const content = `<label class="field-label">Domain name</label><input class="field-input" name="name" required maxlength="80" placeholder="e.g. Customer" value="${esc(domain?.name ?? "")}"><label class="field-label">Source systems <span class="optional-label">one per line</span></label><textarea class="field-textarea" name="source_systems" placeholder="e.g. Salesforce&#10;Shopify">${esc(existingSources.join("\n"))}</textarea><p class="subtle-hint">Each Bronze table is assigned to exactly one of these source systems.</p><label class="field-label">Description</label><textarea class="field-textarea" name="description" placeholder="What business area does this domain cover?">${esc(domain?.description ?? "")}</textarea>${domain ? '<div style="margin-top:16px"><button type="button" class="mini-button delete" id="delete-domain">Delete this domain</button></div>' : ""}`;
+  const content = `<label class="field-label">Domain name</label><input class="field-input" name="name" required maxlength="80" placeholder="e.g. Customer" value="${esc(domain?.name ?? "")}"><label class="field-label">Source systems <span class="optional-label">one per line</span></label><textarea class="field-textarea" name="source_systems" placeholder="e.g. Salesforce&#10;Shopify">${esc(existingSources.join("\n"))}</textarea><p class="subtle-hint">Each Bronze table is assigned to exactly one of these source systems.</p><label class="field-label" for="domain-task-link-input">Task link</label><input class="field-input" id="domain-task-link-input" name="task_link" maxlength="2048" placeholder="https://your-team.atlassian.net/browse/PROJ-123" value="${esc(domain?.task_link ?? "")}"><label class="field-label">Description</label><textarea class="field-textarea" name="description" placeholder="What business area does this domain cover?">${esc(domain?.description ?? "")}</textarea>${domain ? '<div style="margin-top:16px"><button type="button" class="mini-button delete" id="delete-domain">Delete this domain</button></div>' : ""}`;
   showModal(domain ? "Edit data domain" : "Add data domain", content, form => {
     const name = form.get("name").trim();
     if (!name) throw new Error("Enter a domain name.");
+    const taskLinkValue = form.get("task_link").trim();
+    const taskLink = taskLinkUrl(taskLinkValue);
+    if (taskLinkValue && !taskLink) throw new Error("Enter a valid HTTP or HTTPS task link.");
     if (state.architecture.domains.some(item => item.id !== domain?.id && item.name.toLowerCase() === name.toLowerCase())) throw new Error("A domain with this name already exists.");
     const sourceSystems = [...new Set(form.get("source_systems").split(/\r?\n/).map(source => source.trim()).filter(Boolean))];
     if (new Set(sourceSystems.map(source => source.toLowerCase())).size !== sourceSystems.length) throw new Error("Source system names must be unique.");
@@ -870,11 +1004,11 @@ function openDomainModal(domain = null) {
         .map(table => table.source_system)
         .filter(source => source && !retainedSources.has(source.toLowerCase()));
       if (removedSourcesInUse.length) throw new Error("A source system cannot be removed while Bronze tables still use it. Reassign or remove those tables first.");
-      Object.assign(domain, { name, source: sourceSystems.join(", "), source_systems: sourceSystems, description: form.get("description").trim() });
+      Object.assign(domain, { name, source: sourceSystems.join(", "), source_systems: sourceSystems, task_link: taskLink ?? "", description: form.get("description").trim() });
     }
     else {
       const emptyLayer = () => ({ tables: [], relationships: [] });
-      const fresh = { id: makeId(), name, source: sourceSystems.join(", "), source_systems: sourceSystems, description: form.get("description").trim(), layers: { bronze: emptyLayer(), silver_standardized: emptyLayer(), silver_integrated: emptyLayer(), gold: emptyLayer() } };
+      const fresh = { id: makeId(), name, source: sourceSystems.join(", "), source_systems: sourceSystems, task_link: taskLink ?? "", description: form.get("description").trim(), layers: { bronze: emptyLayer(), silver_standardized: emptyLayer(), silver_integrated: emptyLayer(), gold: emptyLayer() } };
       state.architecture.domains.push(fresh); state.domainId = fresh.id; state.layer = "bronze"; state.selectedTableId = null;
     }
     mutateAndRender();
@@ -1336,6 +1470,29 @@ function openCsvImportModal() {
     $("#save-state").innerHTML = `<span class="save-dot"></span>Imported ${tables.length} table${tables.length === 1 ? "" : "s"}`;
   }, "Import tables");
   $("#download-csv-template").addEventListener("click", downloadCsvTemplate);
+}
+
+function deleteTableColumn(table, column) {
+  const target = { domain_id: state.domainId, layer: state.layer, table_id: table.id };
+  const dependents = lineageDependents(target, column.id);
+  if (dependents.length) {
+    alert(`Cannot delete column "${column.name}" because it is referenced by downstream column lineage:\n${dependents.join("\n")}\nRemove those source-column references first.`);
+    return;
+  }
+  const relationshipDependents = currentLayer().relationships.filter(relation => (
+    relation.fromTable === table.id && relation.fromColumn === column.id
+    || relation.toTable === table.id && relation.toColumn === column.id
+  ));
+  if (relationshipDependents.length) {
+    alert(`Cannot delete column "${column.name}" because it is used by a table relationship. Remove the relationship first.`);
+    return;
+  }
+  if (table.columns.length <= 1) {
+    alert(`Cannot delete "${column.name}" because a table must have at least one column.`);
+    return;
+  }
+  table.columns = table.columns.filter(item => item.id !== column.id);
+  mutateAndRender();
 }
 
 function deleteTable(table) {
