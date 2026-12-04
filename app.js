@@ -374,6 +374,7 @@ function render() {
   renderDomains();
   renderArchitectureOverview();
   $("#copy-layer").disabled = !domain;
+  $("#export-drawio").disabled = !domain;
   $("#breadcrumb-domain").textContent = domain?.name ?? "No domains";
   $("#domain-title").textContent = domain?.name ?? "Create your first domain";
   $("#domain-subtitle").textContent = domain?.source_systems?.length ? `Source systems · ${domain.source_systems.join(", ")}` : "Organize your data models across the medallion layers.";
@@ -1239,6 +1240,79 @@ function columnRow(column, layerName, excludedTableId = null) {
   return `<div class="column-editor-row" data-id="${esc(column.id ?? "")}"><div class="column-editor"><input class="column-name-input" aria-label="Column name" placeholder="column_name" value="${esc(column.name)}"><input class="column-type-input" aria-label="Column type" placeholder="TEXT" value="${esc(column.type)}"><label title="Primary key"><input class="column-pk" type="checkbox" ${column.pk ? "checked" : ""}>PK</label><label title="Critical data element"><input class="column-cde" type="checkbox" ${column.cde ? "checked" : ""}>CDE</label><button type="button" class="column-remove" title="Remove column" aria-label="Remove column">×</button><label class="subtle-hint column-flags"><input class="column-fk" type="checkbox" ${column.fk ? "checked" : ""}>Foreign key <input class="column-nullable" type="checkbox" ${column.nullable !== false ? "checked" : ""}>Nullable</label><input class="column-description-input" aria-label="Column description" placeholder="Column description (optional)" value="${esc(column.description ?? "")}"></div><div class="column-lineage"><div class="lineage-field"><label class="field-label">Source tables <span class="optional-label">optional</span></label><select class="field-select source-tables-input" multiple aria-label="Source tables">${tableOptions}</select></div><div class="lineage-field"><label class="field-label">Source columns <span class="optional-label">optional · select source tables first</span></label><select class="field-select source-columns-input" multiple aria-label="Source columns">${columnOptions}</select></div><div class="lineage-field transformation-field"><label class="field-label">Transformation applied <span class="optional-label">optional</span></label><textarea class="field-textarea transformation-input" placeholder="Describe the transformation applied to this column">${esc(column.transformation_applied ?? "")}</textarea></div><div class="lineage-field transformation-field"><label class="field-label">Raw SQL expression <span class="optional-label">optional · shown in inspector</span></label><textarea class="field-textarea transformation-sql-input" spellcheck="false" placeholder="e.g. LOWER(TRIM(source.email))">${esc(column.transformation_sql ?? "")}</textarea></div></div></div>`;
 }
 
+function drawioXmlEscape(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&apos;"
+  }[char]));
+}
+
+function drawioDiagramXml(domain, layerName) {
+  const layer = domain.layers[layerName];
+  const cellWidth = 250;
+  const tableCells = new Map(layer.tables.map((table, index) => [table.id, `table-${index + 1}`]));
+  const layout = layer.tables.map((table, index) => {
+    const columns = table.columns ?? [];
+    const sourceHeight = layerName === "bronze" && table.source_system ? 22 : 0;
+    const height = 34 + sourceHeight + columns.length * 24 + 22;
+    return {
+      table,
+      cellId: tableCells.get(table.id),
+      x: Number.isFinite(table.x) ? Math.max(0, Math.round(table.x)) : 30 + index % 3 * 260,
+      y: Number.isFinite(table.y) ? Math.max(0, Math.round(table.y)) : 28 + Math.floor(index / 3) * 230,
+      width: cellWidth,
+      height
+    };
+  });
+  const pageWidth = Math.max(1169, ...layout.map(item => item.x + item.width + 40));
+  const pageHeight = Math.max(827, ...layout.map(item => item.y + item.height + 40));
+  const vertices = layout.map(({ table, cellId, x, y, width, height }) => {
+    const sourceSystem = layerName === "bronze" && table.source_system
+      ? `<tr><td style="border-top:1px solid #edf0f2;padding:5px 8px;color:#8a6749;font-size:10px;">Source system · ${esc(table.source_system)}</td></tr>`
+      : "";
+    const columns = (table.columns ?? []).map(column => {
+      const markers = [column.pk ? "PK" : column.fk ? "FK" : "", column.cde ? "CDE" : ""].filter(Boolean).join(" ");
+      return `<tr><td style="border-top:1px solid #edf0f2;padding:5px 8px;"><span style="font-weight:bold;color:#94643f;">${markers ? `${esc(markers)} ` : ""}</span>${esc(column.name)}<span style="float:right;color:#9297a0;font-family:monospace;font-size:10px;">${esc(column.type)}</span></td></tr>`;
+    }).join("");
+    const value = `<table style="width:100%;border-collapse:collapse;font-family:Arial,sans-serif;font-size:12px;color:#454a54;"><tbody><tr><td style="background-color:#f8f3ef;border:1px solid #dfe2e7;padding:8px;font-size:13px;font-weight:bold;">${esc(table.name)}</td></tr>${sourceSystem}${columns}<tr><td style="border-top:1px solid #edf0f2;padding:5px 8px;background-color:#fbfbfc;color:#9297a0;font-size:10px;">${(table.columns ?? []).length} column${(table.columns ?? []).length === 1 ? "" : "s"}</td></tr></tbody></table>`;
+    return `<mxCell id="${cellId}" value="${drawioXmlEscape(value)}" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D3D7DE;align=left;verticalAlign=top;spacing=0;" vertex="1" parent="1"><mxGeometry x="${x}" y="${y}" width="${width}" height="${height}" as="geometry"/></mxCell>`;
+  }).join("");
+  const edges = layer.relationships.map((relation, index) => {
+    const sourceId = tableCells.get(relation.fromTable);
+    const targetId = tableCells.get(relation.toTable);
+    if (!sourceId || !targetId) throw new Error(`Cannot export relationship "${relation.id ?? index + 1}" because one of its tables is missing.`);
+    const sourceTable = layer.tables.find(table => table.id === relation.fromTable);
+    const targetTable = layer.tables.find(table => table.id === relation.toTable);
+    const sourceColumn = sourceTable?.columns.find(column => column.id === relation.fromColumn);
+    const targetColumn = targetTable?.columns.find(column => column.id === relation.toColumn);
+    const columnMapping = sourceColumn || targetColumn
+      ? `${sourceColumn?.name ?? "?"} → ${targetColumn?.name ?? "?"}`
+      : "";
+    const label = [relation.cardinality, columnMapping].filter(Boolean).join(" · ");
+    return `<mxCell id="edge-${index + 1}" value="${drawioXmlEscape(esc(label))}" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeColor=#B9A38E;fontSize=11;" edge="1" parent="1" source="${sourceId}" target="${targetId}"><mxGeometry relative="1" as="geometry"/></mxCell>`;
+  }).join("");
+  const diagramName = `${domain.name} - ${layerLabels[layerName]}`;
+  const diagramId = `erd-${makeId()}`;
+  const model = `<mxGraphModel dx="${pageWidth}" dy="${pageHeight}" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${pageWidth}" pageHeight="${pageHeight}" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/>${vertices}${edges}</root></mxGraphModel>`;
+  return `<?xml version="1.0" encoding="UTF-8"?><mxfile host="app.diagrams.net" modified="${new Date().toISOString()}" agent="Medallion Studio" version="24.7.17" type="device"><diagram id="${drawioXmlEscape(diagramId)}" name="${drawioXmlEscape(diagramName)}">${model}</diagram></mxfile>`;
+}
+
+function downloadDrawioDiagram() {
+  const domain = currentDomain();
+  if (!domain) throw new Error("Select a domain before exporting its ERD.");
+  const xml = drawioDiagramXml(domain, state.layer);
+  const blobUrl = URL.createObjectURL(new Blob([xml], { type: "application/vnd.jgraph.mxfile;charset=utf-8" }));
+  const link = document.createElement("a");
+  const safeDomainName = domain.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "domain";
+  link.href = blobUrl;
+  link.download = `${safeDomainName}-${state.layer}.drawio`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
 const csvRequiredHeaders = ["domain", "layer", "table_name", "table_description", "column_name", "data_type", "column_description", "is_primary_key", "is_foreign_key", "is_nullable"];
 const csvHeaders = ["domain", "layer", "source_system", ...csvRequiredHeaders.slice(2, 9), "is_cde", ...csvRequiredHeaders.slice(9), "source_tables", "source_columns", "transformation_applied", "transformation_sql"];
 
@@ -1713,6 +1787,18 @@ $("#toggle-silver-flow").addEventListener("click", () => {
 });
 $("#create-version").addEventListener("click", openCreateVersionModal);
 $("#show-versions").addEventListener("click", openVersionHistory);
+$("#export-drawio").addEventListener("click", event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    downloadDrawioDiagram();
+  } catch (error) {
+    alert(error.message);
+    console.error("Could not export draw.io diagram:", error);
+  } finally {
+    button.disabled = false;
+  }
+});
 $("#export-sttm").addEventListener("click", async event => {
   const button = event.currentTarget;
   button.disabled = true;

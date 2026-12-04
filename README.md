@@ -39,6 +39,7 @@ The database user needs permission to create and update the `architecture_state`
 - Changes are saved automatically to the configured database.
 - Create named architecture versions to snapshot every domain, layer, ERD table, column, relationship, and table position. Browse the version history and restore a saved snapshot without removing the history.
 - Use **Export STTM** to download the currently saved architecture as an Excel workbook with one sheet per layer. Each sheet uses the same fields as the CSV import template, with one row per column.
+- Use **Export draw.io** in the ERD toolbar to download the current domain and layer as an editable `.drawio` diagram with all columns, table positions, and relationships.
 
 Versions are stored in the `architecture_versions` database table and are shared by all users of the configured database. Creating a version captures the last successfully saved architecture; restoring one replaces the current working architecture but keeps all saved versions.
 
