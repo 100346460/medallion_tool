@@ -12,7 +12,7 @@ const layerLabels = {
 };
 const layerOrder = ["bronze", "silver_standardized", "silver_integrated", "gold"];
 
-const state = { architecture: null, domainId: null, layer: "bronze", selectedTableId: null, expandedTableId: null, silverFlow: false, silverFlowSelected: null, view: "designer", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
+const state = { architecture: null, domainId: null, layer: "bronze", selectedTableId: null, expandedTableId: null, diagramZoom: 1, silverFlow: false, silverFlowSelected: null, view: "designer", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
 const $ = (selector, root = document) => root.querySelector(selector);
 const makeId = () => crypto.randomUUID();
 const currentDomain = () => state.architecture.domains.find(domain => domain.id === state.domainId);
@@ -488,15 +488,69 @@ function renderArchitectureOverview() {
   grid.innerHTML = `${header}${rows}`;
 }
 
+function updateDiagramViewport() {
+  const canvas = $("#canvas");
+  const frame = $("#diagram-frame");
+  const content = $("#diagram-content");
+  const zoom = state.diagramZoom;
+  const cards = [...content.querySelectorAll(".table-card")];
+  const contentWidth = Math.max(
+    canvas.clientWidth / zoom,
+    ...cards.map(card => Number.parseFloat(card.style.left) + card.offsetWidth + 32),
+    1
+  );
+  const contentHeight = Math.max(
+    canvas.clientHeight / zoom,
+    ...cards.map(card => Number.parseFloat(card.style.top) + card.offsetHeight + 32),
+    1
+  );
+  content.style.width = `${contentWidth}px`;
+  content.style.height = `${contentHeight}px`;
+  content.style.transform = `scale(${zoom})`;
+  frame.style.width = `${Math.max(canvas.clientWidth, contentWidth * zoom)}px`;
+  frame.style.height = `${Math.max(canvas.clientHeight, contentHeight * zoom)}px`;
+  $("#diagram-zoom-level").textContent = `${Math.round(zoom * 100)}%`;
+}
+
+function setDiagramZoom(zoom, preserveCenter = true) {
+  const canvas = $("#canvas");
+  const previousZoom = state.diagramZoom;
+  const centerX = (canvas.scrollLeft + canvas.clientWidth / 2) / previousZoom;
+  const centerY = (canvas.scrollTop + canvas.clientHeight / 2) / previousZoom;
+  state.diagramZoom = Math.max(0.1, Math.min(2, Math.round(zoom * 100) / 100));
+  updateDiagramViewport();
+  if (preserveCenter) {
+    canvas.scrollLeft = Math.max(0, centerX * state.diagramZoom - canvas.clientWidth / 2);
+    canvas.scrollTop = Math.max(0, centerY * state.diagramZoom - canvas.clientHeight / 2);
+  } else {
+    canvas.scrollLeft = 0;
+    canvas.scrollTop = 0;
+  }
+  renderConnections();
+}
+
+function fitDiagramToView() {
+  const canvas = $("#canvas");
+  const cards = [...$("#diagram-content").querySelectorAll(".table-card")];
+  if (!cards.length) {
+    setDiagramZoom(1, false);
+    return;
+  }
+  const right = Math.max(...cards.map(card => Number.parseFloat(card.style.left) + card.offsetWidth + 32));
+  const bottom = Math.max(...cards.map(card => Number.parseFloat(card.style.top) + card.offsetHeight + 32));
+  const zoom = Math.min(2, (canvas.clientWidth - 48) / right, (canvas.clientHeight - 48) / bottom);
+  setDiagramZoom(zoom, false);
+}
+
 function renderDiagram() {
   const layer = currentLayer();
-  const canvas = $("#canvas");
+  const content = $("#diagram-content");
   const tables = layer?.tables ?? [];
   $("#empty-state").classList.toggle("hidden", tables.length > 0);
   $("#diagram-summary").textContent = `${tables.length} table${tables.length === 1 ? "" : "s"} · ${layer?.relationships.length ?? 0} relationship${layer?.relationships.length === 1 ? "" : "s"}`;
   $("#relationship-count").textContent = layer?.relationships.length ?? 0;
   if (!tables.some(table => table.id === state.selectedTableId)) state.selectedTableId = null;
-  canvas.querySelectorAll(".table-card").forEach(card => card.remove());
+  content.querySelectorAll(".table-card").forEach(card => card.remove());
   tables.forEach((table, index) => {
     const card = document.createElement("article");
     const expanded = state.expandedTableId === table.id;
@@ -553,8 +607,9 @@ function renderDiagram() {
     });
     attachDrag(card, table);
     attachColumnReorder(card, table);
-    canvas.append(card);
+    content.append(card);
   });
+  updateDiagramViewport();
   renderConnections();
   renderInspector();
 }
@@ -703,16 +758,17 @@ function renderSilverFlowLinks() {
 
 function renderConnections() {
   if (!state.architecture) return;
+  updateDiagramViewport();
   const svg = $("#connections");
   svg.innerHTML = "";
   const layer = currentLayer();
-  const canvas = $("#canvas");
+  const content = $("#diagram-content");
   const byId = Object.fromEntries((layer?.tables ?? []).map(table => [table.id, table]));
   (layer?.relationships ?? []).forEach(relation => {
     const from = byId[relation.fromTable], to = byId[relation.toTable];
     if (!from || !to) return;
-    const fromCard = canvas.querySelector(`[data-id="${CSS.escape(from.id)}"]`);
-    const toCard = canvas.querySelector(`[data-id="${CSS.escape(to.id)}"]`);
+    const fromCard = content.querySelector(`[data-id="${CSS.escape(from.id)}"]`);
+    const toCard = content.querySelector(`[data-id="${CSS.escape(to.id)}"]`);
     if (!fromCard || !toCard) return;
     const x1 = from.x + fromCard.offsetWidth, y1 = from.y + 52;
     const x2 = to.x, y2 = to.y + 52;
@@ -774,7 +830,7 @@ function attachDrag(card, table) {
   });
   card.addEventListener("pointermove", event => {
     if (!card.hasPointerCapture(event.pointerId)) return;
-    const dx = event.clientX - startX, dy = event.clientY - startY;
+    const dx = (event.clientX - startX) / state.diagramZoom, dy = (event.clientY - startY) / state.diagramZoom;
     if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
     table.x = Math.max(8, originalX + dx); table.y = Math.max(8, originalY + dy);
     card.style.left = `${table.x}px`; card.style.top = `${table.y}px`;
@@ -1867,11 +1923,9 @@ $("#silver-flow-view").addEventListener("click", event => {
 $("#add-relationship").addEventListener("click", openRelationshipModal);
 $("#manage-relationships").addEventListener("click", openRelationshipManager);
 $("#copy-layer").addEventListener("click", openCopyLayerModal);
-$("#fit-diagram").addEventListener("click", () => {
-  const tables = currentLayer()?.tables ?? [];
-  tables.forEach((table, index) => { table.x = 28 + index % 3 * 260; table.y = 25 + Math.floor(index / 3) * 230; });
-  renderDiagram(); save();
-});
+$("#fit-diagram").addEventListener("click", fitDiagramToView);
+$("#diagram-zoom-out").addEventListener("click", () => setDiagramZoom(state.diagramZoom - 0.1));
+$("#diagram-zoom-in").addEventListener("click", () => setDiagramZoom(state.diagramZoom + 0.1));
 $(".help-button").addEventListener("click", () => alert("Medallion Studio helps you map data domains and visualize Bronze, Silver standardized, Silver integrated, and Gold layers. Your architecture is stored in the configured database."));
 window.addEventListener("resize", renderConnections);
 window.addEventListener("resize", renderSilverFlowLinks);

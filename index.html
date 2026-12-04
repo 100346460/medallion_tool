@@ -95,7 +95,11 @@
           <div class="work-area" id="work-area">
             <div class="canvas-wrap">
               <div class="canvas-grid" id="canvas">
-                <svg class="connections" id="connections" aria-hidden="true"></svg>
+                <div class="diagram-frame" id="diagram-frame">
+                  <div class="diagram-content" id="diagram-content">
+                    <svg class="connections" id="connections" aria-hidden="true"></svg>
+                  </div>
+                </div>
                 <div class="empty-state" id="empty-state">
                   <div class="empty-illustration"><span>◇</span><span>▤</span><span>⌘</span></div>
                   <h2>This layer is ready for its first model</h2>
@@ -103,7 +107,11 @@
                   <button class="button button-primary" id="empty-add-table">＋ Add your first table</button>
                 </div>
               </div>
-              <div class="canvas-legend"><span><i class="legend-key pk-key">PK</i>Primary key</span><span><i class="legend-key fk-key">FK</i>Foreign key</span><span><i class="legend-line"></i>Relationship</span></div>
+              <div class="diagram-zoom-controls" role="group" aria-label="Diagram zoom controls">
+                <button class="diagram-zoom-button" id="diagram-zoom-out" type="button" aria-label="Zoom out" title="Zoom out">−</button>
+                <output id="diagram-zoom-level" aria-live="polite">100%</output>
+                <button class="diagram-zoom-button" id="diagram-zoom-in" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+              </div>
             </div>
             <aside class="inspector" id="inspector">
               <div class="inspector-empty">
