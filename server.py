@@ -146,20 +146,21 @@ def build_sttm_workbook(document):
     }
     layer_order = ("bronze", "silver_standardized", "silver_integrated", "gold")
     headers = [
-        "domain", "layer", "source_system", "table_name", "table_description", "column_name", "data_type",
+        "domain", "data_product", "layer", "source_system", "table_name", "table_description", "column_name", "data_type",
         "column_description", "is_primary_key", "is_foreign_key", "is_cde", "is_nullable",
         "source_tables", "source_columns", "transformation_applied", "transformation_sql",
     ]
-    domains_by_id = {domain["id"]: domain for domain in document["domains"]}
+    containers = [*document["domains"], *document.get("data_products", [])]
+    containers_by_id = {container["id"]: container for container in containers}
     tables_by_reference = {}
-    for domain in document["domains"]:
+    for container in containers:
         for layer in layer_order:
-            for table in domain["layers"][layer]["tables"]:
-                tables_by_reference[(domain["id"], layer, table["id"])] = (domain, table)
+            for table in container.get("layers", {}).get(layer, {}).get("tables", []):
+                tables_by_reference[(container["id"], layer, table["id"])] = (container, table)
 
     def reference_label(reference, column=None):
         key = (reference["domain_id"], reference["layer"], reference["table_id"])
-        source_domain = domains_by_id.get(reference["domain_id"])
+        source_domain = containers_by_id.get(reference["domain_id"])
         source_entry = tables_by_reference.get(key)
         if not source_domain or not source_entry:
             return ""
@@ -175,7 +176,8 @@ def build_sttm_workbook(document):
             label += f" / {source_column['name']}"
         return label
 
-    widths = [22, 24, 24, 26, 38, 26, 18, 38, 16, 16, 15, 54, 60, 42, 60]
+    product_ids = {product["id"] for product in document.get("data_products", [])}
+    widths = [22, 30, 24, 24, 26, 38, 26, 18, 38, 16, 16, 15, 15, 60, 60, 42, 60]
     for sheet_index, layer in enumerate(layer_order):
         sheet = workbook.active if sheet_index == 0 else workbook.create_sheet()
         sheet.title = layer_labels[layer]
@@ -189,11 +191,12 @@ def build_sttm_workbook(document):
         for index, width in enumerate(widths, start=1):
             sheet.column_dimensions[get_column_letter(index)].width = width
 
-        for domain in document["domains"]:
-            for table in domain["layers"][layer]["tables"]:
+        for domain in containers:
+            for table in domain.get("layers", {}).get(layer, {}).get("tables", []):
                 for column in table["columns"]:
                     values = [
-                        domain["name"],
+                        "" if domain["id"] in product_ids else domain["name"],
+                        domain["name"] if domain["id"] in product_ids else "",
                         layer,
                         table.get("source_system", "") if layer == "bronze" else "",
                         table["name"],
@@ -295,16 +298,18 @@ class Handler(BaseHTTPRequestHandler):
                 versions = []
                 for version_id, name, description, document_json, created_at in rows:
                     document = json.loads(document_json)
+                    document = normalize_document(document)
+                    containers = [*document["domains"], *document.get("data_products", [])]
                     tables = [
                         table
-                        for domain in document["domains"]
-                        for layer in domain["layers"].values()
+                        for container in containers
+                        for layer in container["layers"].values()
                         for table in layer["tables"]
                     ]
                     relationships = [
                         relationship
-                        for domain in document["domains"]
-                        for layer in domain["layers"].values()
+                        for container in containers
+                        for layer in container["layers"].values()
                         for relationship in layer["relationships"]
                     ]
                     versions.append({
@@ -313,6 +318,7 @@ class Handler(BaseHTTPRequestHandler):
                         "description": description,
                         "created_at": created_at,
                         "domain_count": len(document["domains"]),
+                        "data_product_count": len(document.get("data_products", [])),
                         "table_count": len(tables),
                         "relationship_count": len(relationships),
                     })
@@ -487,11 +493,80 @@ def normalize_document(document):
                 )
         layers.setdefault("silver_standardized", {"tables": [], "relationships": []})
         layers.setdefault("silver_integrated", {"tables": [], "relationships": []})
+        layers.setdefault("gold", {"tables": [], "relationships": []})
         if isinstance(layers.get("bronze"), dict) and domain.get("source_systems"):
             default_source = domain["source_systems"][0]
             for table in layers["bronze"].get("tables", []):
                 if isinstance(table, dict) and not table.get("source_system"):
                     table["source_system"] = default_source
+    data_products = document.setdefault("data_products", [])
+    if not isinstance(data_products, list):
+        return document
+    used_ids = {
+        container["id"]
+        for container in [*document["domains"], *data_products]
+        if isinstance(container, dict) and isinstance(container.get("id"), str)
+    }
+    used_product_names = {
+        product["name"].strip().casefold()
+        for product in data_products
+        if isinstance(product, dict) and isinstance(product.get("name"), str) and product["name"].strip()
+    }
+    migrated_ids = {}
+    for domain in document["domains"]:
+        if not isinstance(domain, dict) or not isinstance(domain.get("id"), str):
+            continue
+        layers = domain.get("layers")
+        gold = layers.get("gold") if isinstance(layers, dict) else None
+        if not isinstance(gold, dict) or not (gold.get("tables") or gold.get("relationships")):
+            continue
+        product_id = f"migrated-gold-{domain['id']}"
+        suffix = 2
+        while product_id in used_ids:
+            product_id = f"migrated-gold-{domain['id']}-{suffix}"
+            suffix += 1
+        used_ids.add(product_id)
+        base_name = f"{domain.get('name', 'Domain')} Gold"
+        product_name = base_name
+        suffix = 2
+        while product_name.strip().casefold() in used_product_names:
+            product_name = f"{base_name} ({suffix})"
+            suffix += 1
+        used_product_names.add(product_name.strip().casefold())
+        data_products.append({
+            "id": product_id,
+            "name": product_name,
+            "description": "Migrated from this domain's former Gold layer.",
+            "domain_ids": [domain["id"]],
+            "layers": {"gold": gold},
+        })
+        layers["gold"] = {"tables": [], "relationships": []}
+        migrated_ids[domain["id"]] = product_id
+
+    if migrated_ids:
+        for container in [*document["domains"], *data_products]:
+            layers = container.get("layers") if isinstance(container, dict) else None
+            if not isinstance(layers, dict):
+                continue
+            for layer in layers.values():
+                if not isinstance(layer, dict):
+                    continue
+                for table in layer.get("tables", []):
+                    if not isinstance(table, dict):
+                        continue
+                    for column in table.get("columns", []):
+                        if not isinstance(column, dict):
+                            continue
+                        for field in ("source_tables", "source_columns"):
+                            references = column.get(field, [])
+                            if not isinstance(references, list):
+                                continue
+                            for reference in references:
+                                if isinstance(reference, dict) and reference.get("layer") == "gold":
+                                    reference["domain_id"] = migrated_ids.get(
+                                        reference.get("domain_id"),
+                                        reference.get("domain_id"),
+                                    )
     return document
 
 
@@ -500,10 +575,45 @@ def validate_document(document):
         raise ValueError("Architecture must contain a domains list.")
     if len(document["domains"]) > 500:
         raise ValueError("Architecture cannot contain more than 500 domains.")
+    data_products = document.get("data_products", [])
+    if not isinstance(data_products, list) or len(data_products) > 500:
+        raise ValueError("Architecture cannot contain more than 500 data products.")
     domain_ids = set()
+    container_ids = set()
     table_index = {}
+
+    def validate_layer(container, layer_name, layer, source_systems=None):
+        if not isinstance(layer, dict) or not isinstance(layer.get("tables"), list) or not isinstance(layer.get("relationships"), list):
+            raise ValueError("Every model layer needs tables and relationships.")
+        if len(layer["tables"]) > 2000:
+            raise ValueError("A layer cannot contain more than 2,000 tables.")
+        table_ids = set()
+        for table in layer["tables"]:
+            if not isinstance(table, dict) or not table.get("id") or not table.get("name") or not isinstance(table.get("columns"), list):
+                raise ValueError("Every table must have an id, name, and columns list.")
+            if layer_name == "bronze":
+                source_system = table.get("source_system")
+                if not isinstance(source_system, str) or not source_system.strip() or source_system.strip().casefold() not in source_systems:
+                    raise ValueError("Every Bronze table source_system must match one of its domain's source systems.")
+            if table["id"] in table_ids:
+                raise ValueError("Table ids must be unique within a layer.")
+            table_ids.add(table["id"])
+            column_ids = set()
+            for column in table["columns"]:
+                if not isinstance(column, dict) or not column.get("id"):
+                    raise ValueError("Every column must have an id.")
+                if column["id"] in column_ids:
+                    raise ValueError("Column ids must be unique within a table.")
+                column_ids.add(column["id"])
+                if "transformation_sql" in column and not isinstance(column["transformation_sql"], str):
+                    raise ValueError("Column transformation_sql must be text.")
+            table_index[(container["id"], layer_name, table["id"])] = (table, column_ids)
+        for relation in layer["relationships"]:
+            if not isinstance(relation, dict) or relation.get("fromTable") not in table_ids or relation.get("toTable") not in table_ids:
+                raise ValueError("Relationships must point to tables in their layer.")
+
     for domain in document["domains"]:
-        if not isinstance(domain, dict) or not domain.get("id") or not domain.get("name"):
+        if not isinstance(domain, dict) or not isinstance(domain.get("id"), str) or not domain["id"] or not isinstance(domain.get("name"), str) or not domain["name"]:
             raise ValueError("Every domain must have an id and name.")
         source_systems = domain.get("source_systems")
         if not isinstance(source_systems, list) or any(
@@ -513,46 +623,50 @@ def validate_document(document):
         normalized_sources = [source.strip().casefold() for source in source_systems]
         if len(normalized_sources) != len(set(normalized_sources)):
             raise ValueError("Source system names must be unique within a domain.")
-        if domain["id"] in domain_ids:
+        if domain["id"] in container_ids:
             raise ValueError("Domain ids must be unique.")
         domain_ids.add(domain["id"])
+        container_ids.add(domain["id"])
         layers = domain.get("layers")
         if not isinstance(layers, dict):
             raise ValueError("Every domain must define its layers.")
         for layer_name in ("bronze", "silver_standardized", "silver_integrated", "gold"):
             layer = layers.get(layer_name)
-            if not isinstance(layer, dict) or not isinstance(layer.get("tables"), list) or not isinstance(layer.get("relationships"), list):
-                raise ValueError("Every domain needs tables and relationships for Bronze, Silver standardized, Silver integrated, and Gold.")
-            if len(layer["tables"]) > 2000:
-                raise ValueError("A layer cannot contain more than 2,000 tables.")
-            table_ids = set()
-            for table in layer["tables"]:
-                if not isinstance(table, dict) or not table.get("id") or not table.get("name") or not isinstance(table.get("columns"), list):
-                    raise ValueError("Every table must have an id, name, and columns list.")
-                if layer_name == "bronze":
-                    source_system = table.get("source_system")
-                    if not isinstance(source_system, str) or not source_system.strip() or source_system.strip().casefold() not in normalized_sources:
-                        raise ValueError("Every Bronze table source_system must match one of its domain's source systems.")
-                if table["id"] in table_ids:
-                    raise ValueError("Table ids must be unique within a layer.")
-                table_ids.add(table["id"])
-                column_ids = set()
-                for column in table["columns"]:
-                    if not isinstance(column, dict) or not column.get("id"):
-                        raise ValueError("Every column must have an id.")
-                    if column["id"] in column_ids:
-                        raise ValueError("Column ids must be unique within a table.")
-                    column_ids.add(column["id"])
-                    if "transformation_sql" in column and not isinstance(column["transformation_sql"], str):
-                        raise ValueError("Column transformation_sql must be text.")
-                table_index[(domain["id"], layer_name, table["id"])] = (table, column_ids)
-            for relation in layer["relationships"]:
-                if not isinstance(relation, dict) or relation.get("fromTable") not in table_ids or relation.get("toTable") not in table_ids:
-                    raise ValueError("Relationships must point to tables in their layer.")
+            validate_layer(domain, layer_name, layer, set(normalized_sources))
+            if layer_name == "gold" and (layer["tables"] or layer["relationships"]):
+                raise ValueError("Gold tables must belong to a data product.")
+
+    product_names = set()
+    for product in data_products:
+        if not isinstance(product, dict) or not isinstance(product.get("id"), str) or not product["id"] or not isinstance(product.get("name"), str) or not product["name"].strip():
+            raise ValueError("Every data product must have an id and name.")
+        if not isinstance(product.get("description", ""), str) or len(product.get("description", "")) > 500:
+            raise ValueError("Data product descriptions must be text of 500 characters or fewer.")
+        if product["id"] in container_ids:
+            raise ValueError("Domain and data product ids must be unique.")
+        container_ids.add(product["id"])
+        normalized_name = product["name"].strip().casefold()
+        if normalized_name in product_names:
+            raise ValueError("Data product names must be unique.")
+        product_names.add(normalized_name)
+        source_domain_ids = product.get("domain_ids")
+        if not isinstance(source_domain_ids, list) or not source_domain_ids or any(
+            not isinstance(domain_id, str) or domain_id not in domain_ids for domain_id in source_domain_ids
+        ):
+            raise ValueError("Every data product must reference at least one existing source domain.")
+        if len(source_domain_ids) != len(set(source_domain_ids)):
+            raise ValueError("Data product source domains must be unique.")
+        layers = product.get("layers")
+        if not isinstance(layers, dict) or set(layers) != {"gold"}:
+            raise ValueError("Every data product must define a Gold layer.")
+        validate_layer(product, "gold", layers["gold"])
+
     layer_order = ("bronze", "silver_standardized", "silver_integrated", "gold")
-    for domain in document["domains"]:
+    containers = [*document["domains"], *data_products]
+    for container in containers:
         for layer_name in layer_order:
-            for table in domain["layers"][layer_name]["tables"]:
+            layer = container.get("layers", {}).get(layer_name)
+            for table in layer["tables"] if isinstance(layer, dict) else []:
                 for column in table["columns"]:
                     source_tables = column.get("source_tables", [])
                     source_columns = column.get("source_columns", [])
@@ -567,7 +681,7 @@ def validate_document(document):
                             raise ValueError("Source table references need a domain, valid layer, and table id.")
                         if layer_order.index(key[1]) > layer_order.index(layer_name):
                             raise ValueError("Source tables must be in the current or a preceding layer.")
-                        if key == (domain["id"], layer_name, table["id"]):
+                        if key == (container["id"], layer_name, table["id"]):
                             raise ValueError("A column cannot use its own table as a source table.")
                         if key not in table_index:
                             raise ValueError("A source table does not exist in the architecture.")

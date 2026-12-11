@@ -60,6 +60,7 @@
             </div>
             <div class="heading-actions">
               <button class="button button-quiet" id="edit-domain">Edit domain</button>
+              <button class="button button-quiet" id="edit-data-product" hidden>Edit data product</button>
               <button class="button button-primary" id="add-table"><span>＋</span> Add table</button>
             </div>
           </section>
@@ -75,6 +76,7 @@
                 <button class="silver-subtab" data-layer="silver_standardized">Silver standardized<span class="layer-count" id="count-silver-standardized">0</span></button>
                 <button class="silver-subtab" data-layer="silver_integrated">Silver integrated<span class="layer-count" id="count-silver-integrated">0</span></button>
               </div>
+              <div class="gold-subtabs" id="gold-subtabs" hidden aria-label="Gold data products"></div>
             </div>
             <div class="layer-description" id="layer-description">Raw, unrefined data as ingested from source systems.</div>
           </section>
@@ -158,12 +160,15 @@
             <div>
               <div class="eyebrow"><span class="eyebrow-line"></span>ARCHITECTURE MAP</div>
               <h1 id="architecture-title">Medallion architecture</h1>
-              <p>See how each data domain is organized from source ingestion to business-ready models.</p>
+              <p>Follow each domain through Silver, then see which domains feed each cross-domain Gold data product.</p>
             </div>
-            <button class="button button-quiet" id="overview-add-domain">＋ Add domain</button>
+            <div class="heading-actions">
+              <button class="button button-quiet" id="overview-add-domain">＋ Add domain</button>
+              <button class="button button-primary" id="overview-add-product">＋ Add data product</button>
+            </div>
           </div>
           <div class="architecture-summary" id="architecture-summary"></div>
-          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Source System identifies each domain's upstream origin. Arrows show Source System → Bronze → Silver standardized → Silver integrated → Gold progression; they do not imply table-level lineage.</div>
+          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Domains progress through Bronze and Silver. Arrows connect each contributing domain's Silver integrated model to its Gold data products.</div>
           <div class="architecture-grid-scroll" id="architecture-grid-scroll">
             <div class="architecture-grid" id="architecture-grid"></div>
           </div>
