@@ -729,6 +729,27 @@ def normalize_document(document):
                                         reference.get("domain_id"),
                                         reference.get("domain_id"),
                                     )
+    for container in [*document["domains"], *data_products, *use_cases]:
+        layers = container.get("layers") if isinstance(container, dict) else None
+        if not isinstance(layers, dict):
+            continue
+        for layer in layers.values():
+            relations = layer.get("relationships") if isinstance(layer, dict) else None
+            if not isinstance(relations, list):
+                continue
+            pairs = set()
+            unique = []
+            for relation in relations:
+                if isinstance(relation, dict):
+                    source = (relation.get("fromTable"), relation.get("fromColumn"))
+                    target = (relation.get("toTable"), relation.get("toColumn"))
+                    if all(isinstance(value, str) and value for value in (*source, *target)):
+                        pair = frozenset((source, target))
+                        if pair in pairs:
+                            continue
+                        pairs.add(pair)
+                unique.append(relation)
+            layer["relationships"] = unique
     return document
 
 

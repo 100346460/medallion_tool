@@ -85,15 +85,19 @@
 
           <section class="diagram-toolbar">
             <div class="diagram-title"><span class="diagram-icon">▦</span><strong>Entity relationship diagram</strong><span class="diagram-divider"></span><span id="diagram-summary">0 tables · 0 relationships</span></div>
-            <div class="toolbar-actions">
-              <button class="button button-outline" id="import-csv" title="Import tables from CSV">⇧ <span>Import CSV</span></button>
-              <button class="button button-outline" id="export-drawio" title="Export the current ERD as a draw.io file" aria-label="Export current ERD as a draw.io file">⇩ <span>Export draw.io</span></button>
-              <button class="button button-outline" id="copy-layer" title="Copy tables and relationships from another layer" aria-label="Copy tables and relationships from another layer">⧉ <span>Copy layer</span></button>
-              <button class="button button-outline" id="add-relationship" title="Connect two tables">↗ <span>Relationship</span></button>
-              <button class="button button-outline" id="manage-relationships" title="View or remove relationships" aria-label="Manage relationships">≡ <span>Manage</span><span class="relationship-toolbar-count" id="relationship-count">0</span></button>
-              <button class="button button-outline" id="fit-diagram" title="Fit diagram to view">⌗ <span>Fit view</span></button>
-              <button class="button button-outline" id="toggle-silver-flow" title="View Silver table lineage" aria-pressed="false" hidden>↔ <span>Silver lineage</span></button>
-            </div>
+            <span id="relationship-selection-status" role="status"></span>
+            <details class="diagram-options">
+              <summary class="button button-outline" aria-label="Diagram options" title="Diagram options">…</summary>
+              <div class="toolbar-actions">
+                <button class="button button-outline" id="import-csv" title="Import tables from CSV">⇧ <span>Import CSV</span></button>
+                <button class="button button-outline" id="export-drawio" title="Export the current ERD as a draw.io file" aria-label="Export current ERD as a draw.io file">⇩ <span>Export draw.io</span></button>
+                <button class="button button-outline" id="copy-layer" title="Copy tables and relationships from another layer" aria-label="Copy tables and relationships from another layer">⧉ <span>Copy layer</span></button>
+                <button class="button button-outline" id="add-relationship" title="Connect two tables">↗ <span>Relationship</span></button>
+                <button class="button button-outline" id="manage-relationships" title="View or remove relationships" aria-label="Manage relationships">≡ <span>Manage</span><span class="relationship-toolbar-count" id="relationship-count">0</span></button>
+                <button class="button button-outline" id="fit-diagram" title="Fit diagram to view">⌗ <span>Fit view</span></button>
+                <button class="button button-outline" id="toggle-silver-flow" title="View Silver table lineage" aria-pressed="false" hidden>↔ <span>Silver lineage</span></button>
+              </div>
+            </details>
           </section>
 
           <div class="work-area" id="work-area">
@@ -101,7 +105,7 @@
               <div class="canvas-grid" id="canvas">
                 <div class="diagram-frame" id="diagram-frame">
                   <div class="diagram-content" id="diagram-content">
-                    <svg class="connections" id="connections" aria-hidden="true"></svg>
+                    <svg class="connections" id="connections"></svg>
                   </div>
                 </div>
                 <div class="empty-state" id="empty-state">

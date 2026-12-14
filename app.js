@@ -29,7 +29,7 @@ const groupedSilver = layers => {
 const architectureLayers = () => [...domainLayers(), "gold", "use_case"];
 const emptyLayer = () => ({ tables: [], relationships: [] });
 
-const state = { architecture: null, domainId: null, dataProductId: null, useCaseId: null, focusedOutputId: null, layer: "bronze", selectedTableId: null, expandedTableId: null, diagramZoom: 1, silverFlow: false, silverFlowSelected: null, view: "overview", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
+const state = { architecture: null, domainId: null, dataProductId: null, useCaseId: null, focusedOutputId: null, layer: "bronze", selectedTableId: null, expandedTableId: null, relationshipStart: null, diagramZoom: 1, silverFlow: false, silverFlowSelected: null, view: "overview", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
 const $ = (selector, root = document) => root.querySelector(selector);
 const makeId = () => crypto.randomUUID();
 const currentDomain = () => state.architecture.domains.find(domain => domain.id === state.domainId);
@@ -518,6 +518,7 @@ function setView(view) {
   $("#show-overview").setAttribute("aria-pressed", String(overview));
   $("#show-designer").setAttribute("aria-pressed", String(!overview));
   if (overview) {
+    setRelationshipStart(null);
     $("#architecture-grid-scroll").scrollLeft = 0;
     requestAnimationFrame(renderArchitectureLinks);
   } else if (state.architecture) {
@@ -735,10 +736,38 @@ function fitDiagramToView() {
   setDiagramZoom(zoom, false);
 }
 
+function setRelationshipStart(selection, button) {
+  state.relationshipStart = selection;
+  const selected = $(".column-relationship[aria-pressed=true]", $("#diagram-content"));
+  selected?.setAttribute("aria-pressed", "false");
+  button?.setAttribute("aria-pressed", "true");
+  $("#relationship-selection-status").textContent = selection
+    ? `Selected ${selection.table.name}.${selection.column.name}. Choose a column in another table, or press Esc to cancel.`
+    : "";
+}
+
+function selectRelationshipColumn(table, columnId, button) {
+  const layer = currentLayer();
+  const column = table.columns.find(item => item.id === columnId);
+  if (!column) return;
+  const start = state.relationshipStart?.layer === layer ? state.relationshipStart : null;
+  if (start?.column === column && start.table === table) {
+    setRelationshipStart(null);
+  } else if (start && start.table !== table) {
+    openRelationshipModal(start, { table, column });
+  } else {
+    setRelationshipStart({ layer, table, column }, button);
+  }
+}
+
 function renderDiagram() {
   const layer = currentLayer();
   const content = $("#diagram-content");
   const tables = layer?.tables ?? [];
+  const start = state.relationshipStart;
+  if (start && (start.layer !== layer || !tables.includes(start.table) || !start.table.columns.includes(start.column))) {
+    setRelationshipStart(null);
+  }
   $("#empty-state").classList.toggle("hidden", tables.length > 0);
   $("#diagram-summary").textContent = `${tables.length} table${tables.length === 1 ? "" : "s"} · ${layer?.relationships.length ?? 0} relationship${layer?.relationships.length === 1 ? "" : "s"}`;
   $("#relationship-count").textContent = layer?.relationships.length ?? 0;
@@ -752,7 +781,10 @@ function renderDiagram() {
     card.style.left = `${table.x ?? 30 + (index % 3) * 260}px`;
     card.style.top = `${table.y ?? 28 + Math.floor(index / 3) * 230}px`;
     const visibleColumns = expanded ? table.columns : table.columns.slice(0, 7);
-    const columns = visibleColumns.map(column => `<div class="column-row" role="${expanded ? "group" : "button"}" tabindex="0" ${expanded ? `aria-label="Column ${esc(column.name)}; press Enter to view lineage"` : ""} data-column-id="${esc(column.id)}" title="View lineage for ${esc(column.name)}">${expanded ? '<span class="column-drag-handle" aria-hidden="true" title="Drag to reorder">⠿</span>' : ""}<span class="key-badge ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<span class="column-name">${esc(column.name)}</span><span class="column-type">${esc(column.type)}</span>${expanded ? `<button type="button" class="column-delete" title="Delete column" aria-label="Delete column ${esc(column.name)}">🗑</button>` : ""}</div>`).join("");
+    const columns = visibleColumns.map(column => {
+      const selected = state.relationshipStart?.table === table && state.relationshipStart?.column === column;
+      return `<div class="column-row" data-column-id="${esc(column.id)}">${expanded ? '<span class="column-drag-handle" aria-hidden="true" title="Drag to reorder">⠿</span>' : ""}<button type="button" class="column-relationship" aria-label="Select ${esc(table.name)}.${esc(column.name)} for a relationship" aria-pressed="${selected}" title="Select ${esc(column.name)} for a relationship"><span class="key-badge ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<span class="column-name">${esc(column.name)}</span><span class="column-type">${esc(column.type)}</span></button><details class="column-options"><summary aria-label="Options for ${esc(column.name)}" title="Column options">…</summary><div class="column-actions"><button type="button" class="button button-outline column-lineage-button">View lineage</button></div></details>${expanded ? `<button type="button" class="column-delete" title="Delete column" aria-label="Delete column ${esc(column.name)}">🗑</button>` : ""}</div>`;
+    }).join("");
     const expandLabel = expanded ? `Collapse ${table.name} columns` : `Expand ${table.name} to show all columns`;
     card.innerHTML = `<div class="table-card-head"><span class="table-type-icon">▤</span><span class="table-name">${esc(table.name)}</span><button class="table-expand" type="button" aria-expanded="${expanded}" title="${esc(expandLabel)}" aria-label="${esc(expandLabel)}">☝︎</button><button class="table-menu" title="Edit table" aria-label="Edit table">···</button></div>${state.layer === "bronze" && table.source_system ? `<div class="table-source-system-label">⌘ ${esc(table.source_system)}</div>` : ""}${columns}${!expanded && table.columns.length > 7 ? `<div class="column-row"><span class="key-badge empty"></span><span class="column-name">+ ${table.columns.length - 7} more columns</span></div>` : ""}<div class="table-card-foot">${table.columns.length} column${table.columns.length === 1 ? "" : "s"}</div>`;
     card.addEventListener("click", event => {
@@ -773,29 +805,32 @@ function renderDiagram() {
       if (event.target.closest(".column-drag-handle")) return;
       const columnRow = event.target.closest(".column-row[data-column-id]");
       if (columnRow) {
-        openColumnLineage(currentModelId(), state.layer, table.id, columnRow.dataset.columnId);
+        const options = event.target.closest(".column-options");
+        if (options) {
+          if (event.target.closest(".column-lineage-button")) {
+            options.open = false;
+            $("summary", options).focus();
+            openColumnLineage(currentModelId(), state.layer, table.id, columnRow.dataset.columnId);
+          }
+        } else {
+          selectRelationshipColumn(table, columnRow.dataset.columnId, $(".column-relationship", columnRow));
+        }
         return;
       }
       state.selectedTableId = table.id;
       renderDiagram();
     });
     card.addEventListener("keydown", event => {
-      if (!event.target.matches(".column-row[data-column-id]")) return;
-      if (expanded && ["ArrowUp", "ArrowDown"].includes(event.key)) {
-        const targetRow = event.key === "ArrowUp" ? event.target.previousElementSibling : event.target.nextElementSibling;
-        if (targetRow?.matches(".column-row[data-column-id]")) {
-          event.preventDefault();
-          if (reorderTableColumns(card, table, event.target, targetRow, event.key === "ArrowUp")) {
-            event.target.focus();
-            save();
-            renderInspector();
-          }
-        }
-        return;
-      }
-      if (["Enter", " "].includes(event.key)) {
-        event.preventDefault();
-        openColumnLineage(currentModelId(), state.layer, table.id, event.target.dataset.columnId);
+      if (!expanded || !event.target.matches(".column-relationship") || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+      const row = event.target.closest(".column-row");
+      const movingUp = event.key === "ArrowUp";
+      const targetRow = movingUp ? row.previousElementSibling : row.nextElementSibling;
+      if (!targetRow?.matches(".column-row[data-column-id]")) return;
+      event.preventDefault();
+      if (reorderTableColumns(card, table, row, targetRow, movingUp)) {
+        event.target.focus();
+        save();
+        renderInspector();
       }
     });
     attachDrag(card, table);
@@ -963,20 +998,47 @@ function renderConnections() {
     const fromCard = content.querySelector(`[data-id="${CSS.escape(from.id)}"]`);
     const toCard = content.querySelector(`[data-id="${CSS.escape(to.id)}"]`);
     if (!fromCard || !toCard) return;
-    const x1 = from.x + fromCard.offsetWidth, y1 = from.y + 52;
-    const x2 = to.x, y2 = to.y + 52;
+    const fromLeft = fromCard.offsetLeft, toLeft = toCard.offsetLeft;
+    const rightward = fromLeft + fromCard.offsetWidth / 2 <= toLeft + toCard.offsetWidth / 2;
+    const endpointY = (card, columnId) => {
+      const row = card.querySelector(`[data-column-id="${CSS.escape(String(columnId))}"]`) ?? $(".table-card-foot", card);
+      return card.offsetTop + row.offsetTop + row.offsetHeight / 2;
+    };
+    const x1 = fromLeft + (rightward ? fromCard.offsetWidth : 0);
+    const x2 = toLeft + (rightward ? 0 : toCard.offsetWidth);
+    const y1 = endpointY(fromCard, relation.fromColumn);
+    const y2 = endpointY(toCard, relation.toColumn);
     const midpoint = (x1 + x2) / 2;
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("class", "relation-line");
-    path.setAttribute("d", `M ${x1} ${y1} C ${midpoint} ${y1}, ${midpoint} ${y2}, ${x2} ${y2}`);
-    svg.append(path);
-    const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    const group = document.createElementNS(svg.namespaceURI, "g");
+    group.setAttribute("class", "relation-control");
+    group.setAttribute("role", "button");
+    group.setAttribute("tabindex", "0");
+    const label = `Edit relationship ${relationshipDescription(relation, layer.tables)}`;
+    group.setAttribute("aria-label", label);
+    const title = document.createElementNS(svg.namespaceURI, "title");
+    title.textContent = label;
+    group.append(title);
+    const geometry = `M ${x1} ${y1} C ${midpoint} ${y1}, ${midpoint} ${y2}, ${x2} ${y2}`;
+    for (const className of ["relation-hit", "relation-line"]) {
+      const path = document.createElementNS(svg.namespaceURI, "path");
+      path.setAttribute("class", className);
+      path.setAttribute("d", geometry);
+      group.append(path);
+    }
+    const text = document.createElementNS(svg.namespaceURI, "text");
     text.setAttribute("class", "relation-label");
     text.setAttribute("x", String(midpoint));
     text.setAttribute("y", String((y1 + y2) / 2 - 5));
     text.setAttribute("text-anchor", "middle");
     text.textContent = relation.cardinality || "1 : N";
-    svg.append(text);
+    group.append(text);
+    group.addEventListener("click", () => openRelationshipModal(null, null, relation));
+    group.addEventListener("keydown", event => {
+      if (!["Enter", " "].includes(event.key)) return;
+      event.preventDefault();
+      group.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    svg.append(group);
   });
 }
 
@@ -2343,7 +2405,7 @@ function openRelationshipManager() {
 
 function relationshipSearchMarkup(type, side, initialText, initialId, hint) {
   const field = type === "table" ? "Table" : "Column";
-  return `<div class="relationship-column-search-wrap"><input class="field-input relationship-column-search" data-${type}-search="${side}" type="search" autocomplete="off" placeholder="Type to search ${type}s…" aria-label="${side === "from" ? "From" : "To"} ${type}" aria-autocomplete="list" value="${esc(initialText)}"><input type="hidden" name="${side}${field}" value="${esc(initialId)}"><div class="relationship-column-results" data-${type}-results="${side}" role="listbox"><span class="relationship-column-hint">${hint}</span></div></div>`;
+  return `<div class="relationship-column-search-wrap"><input class="field-input relationship-column-search" data-${type}-search="${side}" type="search" autocomplete="off" placeholder="Type to search ${type}s…" aria-label="${side === "from" ? "From" : "To"} ${type}" aria-autocomplete="list" value="${esc(initialText)}"><input type="hidden" name="${side}${field}" value="${esc(initialId)}"><div class="relationship-column-results" data-${type}-results="${side}" role="listbox"><span class="relationship-column-hint">${esc(hint)}</span></div></div>`;
 }
 
 function attachRelationshipSearch({ root, side, type, items, selectedId, onSelect }) {
@@ -2441,35 +2503,59 @@ function attachRelationshipSearch({ root, side, type, items, selectedId, onSelec
   return { reset, hidden, search, results };
 }
 
-function openRelationshipModal() {
-  const tables = currentLayer()?.tables ?? [];
+function sameRelationshipPair(a, b) {
+  return (a.fromTable === b.fromTable && a.fromColumn === b.fromColumn &&
+    a.toTable === b.toTable && a.toColumn === b.toColumn) ||
+    (a.fromTable === b.toTable && a.fromColumn === b.toColumn &&
+      a.toTable === b.fromTable && a.toColumn === b.fromColumn);
+}
+
+function openRelationshipModal(fromSelection, toSelection, existing) {
+  setRelationshipStart(null);
+  const layer = currentLayer();
+  const tables = layer?.tables ?? [];
   if (tables.length < 2) { alert("Add at least two tables to create a relationship."); return; }
-  const first = tables[0], second = tables[1];
+  if (fromSelection && toSelection) {
+    const pair = {
+      fromTable: fromSelection.table.id, fromColumn: fromSelection.column.id,
+      toTable: toSelection.table.id, toColumn: toSelection.column.id
+    };
+    existing = layer.relationships.find(relation => sameRelationshipPair(relation, pair));
+  }
+  const first = tables.find(table => table.id === existing?.fromTable) ?? fromSelection?.table ?? tables[0];
+  const second = tables.find(table => table.id === existing?.toTable) ?? toSelection?.table ?? tables[1];
+  const firstColumn = existing ? first.columns.find(column => column.id === existing.fromColumn) : fromSelection?.column;
+  const secondColumn = existing ? second.columns.find(column => column.id === existing.toColumn) : toSelection?.column;
+  const cardinality = ["1 : N", "1 : 1", "N : N"].includes(existing?.cardinality) ? existing.cardinality : "1 : N";
   const fromTable = relationshipSearchMarkup("table", "from", first.name, first.id, `Selected: ${first.name}`);
   const toTable = relationshipSearchMarkup("table", "to", second.name, second.id, `Selected: ${second.name}`);
-  const fromColumn = relationshipSearchMarkup("column", "from", "", "", "Choose a table, then search for a column.");
-  const toColumn = relationshipSearchMarkup("column", "to", "", "", "Choose a table, then search for a column.");
-  const content = `<div class="form-row"><div><label class="field-label">From table</label>${fromTable}</div><div><label class="field-label">To table</label>${toTable}</div></div><div class="form-row"><div><label class="field-label">From column</label>${fromColumn}</div><div><label class="field-label">To column</label>${toColumn}</div></div><label class="field-label">Cardinality</label><div class="relationship-cardinality" role="group" aria-label="Relationship cardinality">${["1 : N", "1 : 1", "N : N"].map((value, index) => `<button type="button" class="relationship-cardinality-option${index === 0 ? " active" : ""}" data-cardinality="${value}" aria-pressed="${index === 0}">${value}</button>`).join("")}</div><input type="hidden" name="cardinality" value="1 : N"><p class="subtle-hint">Type to search for each table and column, then select a result.</p>`;
-  showModal("Add relationship", content, form => {
+  const fromColumn = relationshipSearchMarkup("column", "from", firstColumn?.name ?? "", firstColumn?.id ?? "", "Choose a table, then search for a column.");
+  const toColumn = relationshipSearchMarkup("column", "to", secondColumn?.name ?? "", secondColumn?.id ?? "", "Choose a table, then search for a column.");
+  const content = `<div class="form-row"><div><label class="field-label">From table</label>${fromTable}</div><div><label class="field-label">To table</label>${toTable}</div></div><div class="form-row"><div><label class="field-label">From column</label>${fromColumn}</div><div><label class="field-label">To column</label>${toColumn}</div></div><label class="field-label">Cardinality</label><div class="relationship-cardinality" role="group" aria-label="Relationship cardinality">${["1 : N", "1 : 1", "N : N"].map(value => `<button type="button" class="relationship-cardinality-option${value === cardinality ? " active" : ""}" data-cardinality="${value}" aria-pressed="${value === cardinality}">${value}</button>`).join("")}</div><input type="hidden" name="cardinality" value="${cardinality}">${(firstColumn && secondColumn) ? "" : '<p class="subtle-hint">Type to search for each table and column, then select a result.</p>'}`;
+  showModal(existing ? "Edit relationship" : "Add relationship", content, form => {
     const fromTable = form.get("fromTable"), toTable = form.get("toTable");
     if (fromTable === toTable) throw new Error("Choose two different tables.");
     if (!form.get("fromColumn") || !form.get("toColumn")) throw new Error("Search for and select a column from each table.");
     if (!form.get("fromTable") || !form.get("toTable")) throw new Error("Search for and select both tables.");
-    const relation = { id: makeId(), fromTable, fromColumn: form.get("fromColumn"), toTable, toColumn: form.get("toColumn"), cardinality: form.get("cardinality") };
-    currentLayer().relationships.push(relation);
+    const relation = { fromTable, fromColumn: form.get("fromColumn"), toTable, toColumn: form.get("toColumn"), cardinality: form.get("cardinality") };
+    if (layer.relationships.some(item => item !== existing && sameRelationshipPair(item, relation))) {
+      throw new Error("These columns already have a relationship. Click its line in the diagram to edit it.");
+    }
+    if (existing) Object.assign(existing, relation);
+    else layer.relationships.push({ id: makeId(), ...relation });
     mutateAndRender();
   });
   const root = $("#modal-root");
   const formElement = $(".modal", root);
   for (const side of ["from", "to"]) {
     const initialTable = side === "from" ? first : second;
-    let columnSearch;
-    columnSearch = attachRelationshipSearch({
+    const initialColumn = side === "from" ? firstColumn : secondColumn;
+    const columnSearch = attachRelationshipSearch({
       root,
       side,
       type: "column",
       items: initialTable.columns,
-      selectedId: null
+      selectedId: initialColumn?.id
     });
     attachRelationshipSearch({
       root,
@@ -2495,6 +2581,7 @@ function openRelationshipModal() {
     });
     $("[name=cardinality]", root).value = button.dataset.cardinality;
   });
+  if (firstColumn && secondColumn) $(".relationship-cardinality-option.active", root).focus();
 }
 
 function openSearchDestination(result) {
@@ -2668,6 +2755,7 @@ $("#overview-add-product").addEventListener("click", () => openDataProductModal(
 $("#show-overview").addEventListener("click", () => setView("overview"));
 $("#show-designer").addEventListener("click", () => setView("designer"));
 $("#toggle-silver-flow").addEventListener("click", () => {
+  setRelationshipStart(null);
   state.silverFlow = !state.silverFlow;
   renderSilverFlow();
 });
@@ -2867,7 +2955,22 @@ $("#silver-flow-view").addEventListener("click", event => {
   state.silverFlowSelected = { layer: table.dataset.flowLayer, key: table.dataset.flowKey };
   renderSilverFlow();
 });
-$("#add-relationship").addEventListener("click", openRelationshipModal);
+$("#add-relationship").addEventListener("click", () => openRelationshipModal());
+document.addEventListener("click", event => {
+  document.querySelectorAll(".diagram-options[open], .column-options[open]").forEach(options => {
+    if (!options.contains(event.target)) options.open = false;
+  });
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || $("#modal-root").firstElementChild) return;
+  const options = $(".column-options[open]");
+  if (options) {
+    options.open = false;
+    $("summary", options).focus();
+  } else if (state.relationshipStart) {
+    setRelationshipStart(null);
+  }
+});
 $("#manage-relationships").addEventListener("click", openRelationshipManager);
 $("#copy-layer").addEventListener("click", openCopyLayerModal);
 $("#fit-diagram").addEventListener("click", fitDiagramToView);
