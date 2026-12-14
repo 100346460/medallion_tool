@@ -4,7 +4,7 @@ const layerInfo = {
   silver_integrated: "Integrated data models combining standardized entities across source domains.",
   gold: "Business-ready models shaped for reporting and analytics."
 };
-const domainLayerStatuses = {
+const layerStatuses = {
   not_started: "Not started",
   in_progress: "In progress",
   completed: "Completed",
@@ -454,9 +454,9 @@ function render() {
     ? `<div class="domain-task-link"><span class="domain-task-link-label">Task link</span>${taskLinkContent}<button type="button" id="domain-task-link-edit" class="domain-task-link-edit" aria-label="${taskLinkHref ? "Edit" : "Add"} task link for ${esc(domain.name)}">${taskLinkHref ? "Edit" : "Add link"}</button></div>`
     : "";
   if (domain && !product && state.layer !== "use_case") $("#domain-task-link-edit").addEventListener("click", () => openDomainModal(domain));
-  const domainLayer = currentDomainModelLayer();
-  $("#erd-layer-status-control").hidden = !domainLayer;
-  if (domainLayer) $("#erd-layer-status").value = domainLayerStatus(domainLayer);
+  const model = currentLayer();
+  $("#erd-layer-status-control").hidden = !model;
+  if (model) $("#erd-layer-status").value = modelLayerStatus(model);
   $("#layer-description").textContent = state.layer === "use_case"
     ? "Models that consume Gold data products."
     : product
@@ -542,12 +542,8 @@ function renderDomains() {
   }).join("");
 }
 
-function currentDomainModelLayer() {
-  return domainLayers().includes(state.layer) ? currentLayer() : null;
-}
-
-function domainLayerStatus(layer) {
-  return Object.hasOwn(domainLayerStatuses, layer.status) ? layer.status : "not_started";
+function modelLayerStatus(layer) {
+  return Object.hasOwn(layerStatuses, layer.status) ? layer.status : "not_started";
 }
 
 function overviewScope() {
@@ -612,9 +608,9 @@ function renderArchitectureOverview() {
       const names = tables.slice(0, 3).map(table => `<span class="overview-table-name" title="${esc(table.name)}"><span>▤</span>${esc(table.name)}</span>`).join("");
       const more = tables.length > 3 ? `<span class="overview-more">+${tables.length - 3} more</span>` : "";
       const empty = tables.length ? "" : '<span class="overview-no-tables">No tables modeled</span>';
-      const status = domainLayerStatus(model);
+      const status = modelLayerStatus(model);
       const name = `${domain.name} / ${layerLabel(layer)}`;
-      return `<button type="button" class="overview-layer ${layer}" data-domain="${esc(domain.id)}" data-layer="${layer}" data-status="${status}" aria-label="Open ${esc(name)} ERD. Status ${domainLayerStatuses[status]}">
+      return `<button type="button" class="overview-layer ${layer}" data-domain="${esc(domain.id)}" data-layer="${layer}" data-status="${status}" aria-label="Open ${esc(name)} ERD. Status ${layerStatuses[status]}">
         <span class="overview-layer-meta"><strong>${tables.length} table${tables.length === 1 ? "" : "s"}</strong><span>${model.relationships.length} rel.</span></span>
         <span class="overview-table-list">${names}${more}${empty}</span>
         <span class="overview-open-label">Open ERD <span aria-hidden="true">↗</span></span>
@@ -625,13 +621,15 @@ function renderArchitectureOverview() {
   const renderOutputCard = (item, layer, sourceIds) => {
     const isUseCase = layer === "use_case";
     const sources = sourceIds.map(id => modelContainer(id)).filter(Boolean);
-    const tables = item.layers[layer].tables;
+    const model = item.layers[layer];
+    const tables = model.tables;
+    const status = modelLayerStatus(model);
     const preview = tables.slice(0, 3).map(table => `<span class="overview-table-name" title="${esc(table.name)}"><span>▤</span>${esc(table.name)}</span>`).join("");
     const more = tables.length > 3 ? `<span class="overview-more">+${tables.length - 3} more</span>` : "";
     const current = item.id === focused?.id;
     const focusTitle = current ? "Clear focus" : isUseCase ? "Show upstream products and domains" : "Show feeding domains";
-    const title = `<button type="button" class="overview-product-focus" data-focus-output aria-pressed="${current}" title="${focusTitle}"><strong>${esc(item.name)}</strong></button>`;
-    return `<article class="overview-product-card${isUseCase ? " overview-use-case-card" : ""}${current ? " overview-product-focused" : ""}" data-output-id="${esc(item.id)}" data-output-layer="${layer}"><div class="overview-product-main"><div class="overview-product-heading-row"><span class="overview-product-icon" aria-hidden="true">${isUseCase ? "⌘" : "◇"}</span><div class="overview-product-identity">${title}<small>${esc(item.description || (isUseCase ? "Use case" : `${layerLabel("gold")} data product`))}</small></div></div><div class="overview-product-actions-row"><span class="overview-product-count">${tables.length} table${tables.length === 1 ? "" : "s"}</span><div class="overview-product-actions"><button type="button" class="mini-button" data-output-open>Open ERD <span aria-hidden="true">↗</span></button><button type="button" class="mini-button" data-output-edit>Edit</button></div></div></div><div class="overview-product-sources"><strong>${isUseCase ? "Consumes" : "Fed by"}</strong><div class="overview-product-source-list">${sources.map(source => `<span class="overview-product-source">${esc(source.name)}</span>`).join("")}</div></div>${tables.length ? `<div class="overview-product-tables">${preview}${more}</div>` : '<div class="overview-no-tables">No tables yet</div>'}</article>`;
+    const title = `<button type="button" class="overview-product-focus" data-focus-output aria-label="${esc(item.name)}. Status ${layerStatuses[status]}" aria-pressed="${current}" title="${focusTitle}"><strong>${esc(item.name)}</strong></button>`;
+    return `<article class="overview-product-card${isUseCase ? " overview-use-case-card" : ""}${current ? " overview-product-focused" : ""}" data-output-id="${esc(item.id)}" data-output-layer="${layer}" data-status="${status}"><div class="overview-product-main"><div class="overview-product-heading-row"><span class="overview-product-icon" aria-hidden="true">${isUseCase ? "⌘" : "◇"}</span><div class="overview-product-identity">${title}<small>${esc(item.description || (isUseCase ? "Use case" : `${layerLabel("gold")} data product`))}</small></div></div><div class="overview-product-actions-row"><span class="overview-product-count">${tables.length} table${tables.length === 1 ? "" : "s"}</span><div class="overview-product-actions"><button type="button" class="mini-button" data-output-open>Open ERD <span aria-hidden="true">↗</span></button><button type="button" class="mini-button" data-output-edit>Edit</button></div></div></div><div class="overview-product-sources"><strong>${isUseCase ? "Consumes" : "Fed by"}</strong><div class="overview-product-source-list">${sources.map(source => `<span class="overview-product-source">${esc(source.name)}</span>`).join("")}</div></div>${tables.length ? `<div class="overview-product-tables">${preview}${more}</div>` : '<div class="overview-no-tables">No tables yet</div>'}</article>`;
   };
   const productCards = products.map(product => renderOutputCard(product, "gold", product.domain_ids)).join("");
   const useCaseCards = cases.map(item => renderOutputCard(item, "use_case", item.product_ids)).join("");
@@ -2802,13 +2800,13 @@ $("#architecture-grid").addEventListener("click", event => {
   setView("designer");
   render();
 });
-$("#erd-layer-status").innerHTML = Object.entries(domainLayerStatuses).map(([value, label]) =>
+$("#erd-layer-status").innerHTML = Object.entries(layerStatuses).map(([value, label]) =>
   `<option value="${value}">${label}</option>`
 ).join("");
 $("#erd-layer-status").addEventListener("change", event => {
-  const model = currentDomainModelLayer();
+  const model = currentLayer();
   const status = event.currentTarget.value;
-  if (!model || !Object.hasOwn(domainLayerStatuses, status)) return;
+  if (!model || !Object.hasOwn(layerStatuses, status)) return;
   model.status = status;
   renderArchitectureOverview();
   save();
