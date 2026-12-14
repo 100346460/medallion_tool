@@ -4,6 +4,12 @@ const layerInfo = {
   silver_integrated: "Integrated data models combining standardized entities across source domains.",
   gold: "Business-ready models shaped for reporting and analytics."
 };
+const domainLayerStatuses = {
+  not_started: "Not started",
+  in_progress: "In progress",
+  completed: "Completed",
+  being_refactored: "Being refactored"
+};
 const defaultLayerLabels = {
   bronze: "Bronze",
   silver_standardized: "Silver standardized",
@@ -448,6 +454,9 @@ function render() {
     ? `<div class="domain-task-link"><span class="domain-task-link-label">Task link</span>${taskLinkContent}<button type="button" id="domain-task-link-edit" class="domain-task-link-edit" aria-label="${taskLinkHref ? "Edit" : "Add"} task link for ${esc(domain.name)}">${taskLinkHref ? "Edit" : "Add link"}</button></div>`
     : "";
   if (domain && !product && state.layer !== "use_case") $("#domain-task-link-edit").addEventListener("click", () => openDomainModal(domain));
+  const domainLayer = currentDomainModelLayer();
+  $("#erd-layer-status-control").hidden = !domainLayer;
+  if (domainLayer) $("#erd-layer-status").value = domainLayerStatus(domainLayer);
   $("#layer-description").textContent = state.layer === "use_case"
     ? "Models that consume Gold data products."
     : product
@@ -533,6 +542,14 @@ function renderDomains() {
   }).join("");
 }
 
+function currentDomainModelLayer() {
+  return domainLayers().includes(state.layer) ? currentLayer() : null;
+}
+
+function domainLayerStatus(layer) {
+  return Object.hasOwn(domainLayerStatuses, layer.status) ? layer.status : "not_started";
+}
+
 function overviewScope() {
   const allProducts = state.architecture.data_products;
   const allUseCases = useCases();
@@ -559,13 +576,11 @@ function renderArchitectureOverview() {
   const containers = modelContainers();
   const allLayers = containers.flatMap(container => Object.values(container.layers));
   const tableCount = allLayers.reduce((count, layer) => count + layer.tables.length, 0);
-  const relationshipCount = allLayers.reduce((count, layer) => count + layer.relationships.length, 0);
   $("#architecture-summary").innerHTML = [
     [focused ? "Feeding domains" : "Data domains", domains.length],
     [useCase ? "Source data products" : "Data products", products.length],
     ["Use cases", cases.length],
-    ["Modeled tables", tableCount],
-    ["Relationships", relationshipCount]
+    ["Modeled tables", tableCount]
   ].map(([label, count]) => `<div class="architecture-stat"><span>${esc(label)}</span><strong>${count}</strong></div>`).join("");
 
   const grid = $("#architecture-grid");
@@ -597,7 +612,13 @@ function renderArchitectureOverview() {
       const names = tables.slice(0, 3).map(table => `<span class="overview-table-name" title="${esc(table.name)}"><span>▤</span>${esc(table.name)}</span>`).join("");
       const more = tables.length > 3 ? `<span class="overview-more">+${tables.length - 3} more</span>` : "";
       const empty = tables.length ? "" : '<span class="overview-no-tables">No tables modeled</span>';
-      return `<button type="button" class="overview-layer ${layer}${layer.startsWith("silver_") ? " silver" : ""}${tables.length ? "" : " is-empty"}" data-domain="${esc(domain.id)}" data-layer="${layer}" aria-label="Open ${esc(domain.name)} ${esc(layerLabel(layer))} ERD, ${tables.length} table${tables.length === 1 ? "" : "s"}, ${model.relationships.length} relationship${model.relationships.length === 1 ? "" : "s"}"><span class="overview-layer-meta"><strong>${tables.length} table${tables.length === 1 ? "" : "s"}</strong><span>${model.relationships.length} rel.</span></span><span class="overview-table-list">${names}${more}${empty}</span><span class="overview-open-label">Open ERD <span aria-hidden="true">↗</span></span></button>`;
+      const status = domainLayerStatus(model);
+      const name = `${domain.name} / ${layerLabel(layer)}`;
+      return `<button type="button" class="overview-layer ${layer}" data-domain="${esc(domain.id)}" data-layer="${layer}" data-status="${status}" aria-label="Open ${esc(name)} ERD. Status ${domainLayerStatuses[status]}">
+        <span class="overview-layer-meta"><strong>${tables.length} table${tables.length === 1 ? "" : "s"}</strong><span>${model.relationships.length} rel.</span></span>
+        <span class="overview-table-list">${names}${more}${empty}</span>
+        <span class="overview-open-label">Open ERD <span aria-hidden="true">↗</span></span>
+      </button>`;
     };
     return `<div class="overview-row" data-domain-row="${esc(domain.id)}">${domainCell}${sourceCell}${domainLayers().map(layer => `<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell(layer)}`).join("")}</div>`;
   }).join("");
@@ -2772,14 +2793,25 @@ $("#architecture-grid").addEventListener("click", event => {
     $(`[data-output-id="${CSS.escape(id)}"] [data-focus-output]`)?.focus({ preventScroll: true });
     return;
   }
-  const button = event.target.closest(".overview-layer");
-  if (!button) return;
+  const tile = event.target.closest(".overview-layer");
+  if (!tile) return;
   state.dataProductId = null;
-  state.domainId = button.dataset.domain;
-  state.layer = button.dataset.layer;
+  state.domainId = tile.dataset.domain;
+  state.layer = tile.dataset.layer;
   state.selectedTableId = null;
   setView("designer");
   render();
+});
+$("#erd-layer-status").innerHTML = Object.entries(domainLayerStatuses).map(([value, label]) =>
+  `<option value="${value}">${label}</option>`
+).join("");
+$("#erd-layer-status").addEventListener("change", event => {
+  const model = currentDomainModelLayer();
+  const status = event.currentTarget.value;
+  if (!model || !Object.hasOwn(domainLayerStatuses, status)) return;
+  model.status = status;
+  renderArchitectureOverview();
+  save();
 });
 document.addEventListener("click", event => {
   const menu = $(".overview-layer-menu[open]");

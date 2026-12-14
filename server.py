@@ -770,6 +770,8 @@ def validate_document(document):
     def validate_layer(container, layer_name, layer, source_systems=None):
         if not isinstance(layer, dict) or not isinstance(layer.get("tables"), list) or not isinstance(layer.get("relationships"), list):
             raise ValueError("Every model layer needs tables and relationships.")
+        if layer.get("status", "not_started") not in ("not_started", "in_progress", "completed", "being_refactored"):
+            raise ValueError("Layer status must be not started, in progress, completed, or being refactored.")
         if len(layer["tables"]) > 2000:
             raise ValueError("A layer cannot contain more than 2,000 tables.")
         table_ids = set()
