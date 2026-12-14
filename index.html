@@ -38,10 +38,12 @@
 
       <main class="main">
         <header class="topbar">
-          <div class="breadcrumbs"><span>Architecture</span><span class="crumb-separator">/</span><strong id="breadcrumb-domain">Loading…</strong></div>
           <div class="topbar-actions">
-            <button class="button button-outline" id="show-overview" aria-pressed="false">Architecture map</button>
-            <button class="button button-outline" id="show-designer" aria-pressed="true" hidden>ERD designer</button>
+            <div class="topbar-navigation">
+              <button type="button" class="button button-outline" id="show-search">Search</button>
+              <button class="button button-outline" id="show-overview" aria-pressed="true" hidden>Architecture map</button>
+              <button class="button button-outline" id="show-designer" aria-pressed="false">ERD designer</button>
+            </div>
             <button class="button button-outline version-history-button" id="show-versions">Versions <span id="version-count">0</span></button>
             <button class="button button-outline" id="export-sttm">Export STTM</button>
             <button class="button button-primary" id="create-version">＋ Create version</button>
@@ -50,7 +52,7 @@
           </div>
         </header>
 
-        <div id="designer-view">
+        <div id="designer-view" hidden>
           <section class="page-heading">
             <div>
               <div class="eyebrow"><span class="eyebrow-line"></span>DATA MODEL</div>
@@ -67,15 +69,8 @@
 
           <section class="layer-bar" aria-label="Medallion layers">
             <div class="layer-navigation">
-              <div class="layer-tabs" id="layer-tabs">
-                <button class="layer-tab active" data-layer="bronze"><span class="layer-symbol bronze-symbol">◈</span>Bronze<span class="layer-count" id="count-bronze">0</span></button>
-                <button class="layer-tab" data-layer-group="silver"><span class="layer-symbol silver-symbol">◈</span>Silver<span class="layer-count" id="count-silver">0</span></button>
-                <button class="layer-tab" data-layer="gold"><span class="layer-symbol gold-symbol">◈</span>Gold<span class="layer-count" id="count-gold">0</span></button>
-              </div>
-              <div class="silver-subtabs" id="silver-subtabs" hidden aria-label="Silver sublayers">
-                <button class="silver-subtab" data-layer="silver_standardized">Silver standardized<span class="layer-count" id="count-silver-standardized">0</span></button>
-                <button class="silver-subtab" data-layer="silver_integrated">Silver integrated<span class="layer-count" id="count-silver-integrated">0</span></button>
-              </div>
+              <div class="layer-tabs" id="layer-tabs"></div>
+              <div class="silver-subtabs" id="silver-subtabs" hidden aria-label="Silver sublayers"></div>
               <div class="gold-subtabs" id="gold-subtabs" hidden aria-label="Gold data products"></div>
             </div>
             <div class="layer-description" id="layer-description">Raw, unrefined data as ingested from source systems.</div>
@@ -155,27 +150,48 @@
             </div>
           </section>
         </div>
-        <section id="architecture-view" class="architecture-view" hidden aria-labelledby="architecture-title">
+        <section id="architecture-view" class="architecture-view" aria-labelledby="architecture-title">
           <div class="architecture-heading">
             <div>
               <div class="eyebrow"><span class="eyebrow-line"></span>ARCHITECTURE MAP</div>
               <h1 id="architecture-title">Medallion architecture</h1>
-              <p>Follow each domain through Silver, then see which domains feed each cross-domain Gold data product.</p>
+              <p>Explore domain layers and the data products they feed.</p>
             </div>
             <div class="heading-actions">
+              <button class="button button-outline" id="overview-add-layer">＋ Add layer</button>
               <button class="button button-quiet" id="overview-add-domain">＋ Add domain</button>
               <button class="button button-primary" id="overview-add-product">＋ Add data product</button>
             </div>
           </div>
           <div class="architecture-summary" id="architecture-summary"></div>
-          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Domains progress through Bronze and Silver. Arrows connect each contributing domain's Silver integrated model to its Gold data products.</div>
+          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Select a layer card to open its ERD. Arrows link contributing domains to their data products.</div>
           <div class="architecture-grid-scroll" id="architecture-grid-scroll">
-            <div class="architecture-grid" id="architecture-grid"></div>
+            <div class="architecture-grid" id="architecture-grid"><div class="overview-empty" id="architecture-load-status" role="status">Loading architecture…</div></div>
           </div>
         </section>
-        <footer class="footer"><span>MEDALLION STUDIO <span class="footer-separator">·</span> MODEL DESIGNER</span><span id="footer-source">Local development workspace</span></footer>
+        <footer class="footer"><span>MEDALLION STUDIO <span class="footer-separator">·</span> ARCHITECTURE MAP</span><span id="footer-source">Local development workspace</span></footer>
       </main>
     </div>
+    <dialog id="architecture-search" class="modal search-dialog" aria-labelledby="architecture-search-title">
+      <section>
+        <div class="modal-head">
+          <h2 id="architecture-search-title">Search architecture</h2>
+          <button type="button" class="modal-close" aria-label="Close search">×</button>
+        </div>
+        <div class="modal-body">
+          <form class="search-form" role="search">
+            <input type="search" class="field-input" id="architecture-search-query" aria-label="Search words or phrases" placeholder="Search words or phrases" maxlength="120" autocomplete="off" autofocus>
+            <button class="button button-primary">Search</button>
+          </form>
+          <p class="search-status" role="status">Enter a word or phrase to search.</p>
+          <div class="search-results"></div>
+          <nav class="search-pager" aria-label="Search result pages" hidden>
+            <button type="button" class="button button-outline search-previous">Previous</button>
+            <button type="button" class="button button-outline search-next">Next</button>
+          </nav>
+        </div>
+      </section>
+    </dialog>
     <div id="modal-root"></div>
     <script src="/app.js"></script>
   </body>

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -136,15 +136,24 @@ def initialize_database():
         connection.close()
 
 
+DEFAULT_LAYER_NAMES = {
+    "bronze": "Bronze",
+    "silver_standardized": "Silver standardized",
+    "silver_integrated": "Silver integrated",
+    "gold": "Gold",
+}
+
+
+def ordered_layers(document):
+    custom_layers = [layer for layer in document.get("layer_names", {}) if layer not in DEFAULT_LAYER_NAMES]
+    domain_order = document.get("domain_layer_order", ["bronze", "silver_standardized", "silver_integrated", *custom_layers])
+    return [*domain_order, "gold"]
+
+
 def build_sttm_workbook(document):
     workbook = Workbook()
-    layer_labels = {
-        "bronze": "Bronze",
-        "silver_standardized": "Silver standardized",
-        "silver_integrated": "Silver integrated",
-        "gold": "Gold",
-    }
-    layer_order = ("bronze", "silver_standardized", "silver_integrated", "gold")
+    layer_labels = {**DEFAULT_LAYER_NAMES, **document.get("layer_names", {})}
+    layer_order = ordered_layers(document)
     headers = [
         "domain", "data_product", "layer", "source_system", "table_name", "table_description", "column_name", "data_type",
         "column_description", "is_primary_key", "is_foreign_key", "is_cde", "is_nullable",
@@ -178,9 +187,18 @@ def build_sttm_workbook(document):
 
     product_ids = {product["id"] for product in document.get("data_products", [])}
     widths = [22, 30, 24, 24, 26, 38, 26, 18, 38, 16, 16, 15, 15, 60, 60, 42, 60]
-    for sheet_index, layer in enumerate(layer_order):
-        sheet = workbook.active if sheet_index == 0 else workbook.create_sheet()
-        sheet.title = layer_labels[layer]
+    workbook.remove(workbook.active)
+    sheet_names = set()
+    for layer in layer_order:
+        label = re.sub(r"[\[\]:*?/\\]", "_", layer_labels[layer]).strip("'") or "Layer"
+        title = label[:31].rstrip("'")
+        suffix = 2
+        while title.lower() in sheet_names:
+            tail = f" ({suffix})"
+            title = label[:31 - len(tail)] + tail
+            suffix += 1
+        sheet_names.add(title.lower())
+        sheet = workbook.create_sheet(title)
         sheet.append(headers)
         for cell in sheet[1]:
             cell.fill = PatternFill("solid", fgColor="30343D")
@@ -234,6 +252,88 @@ def build_sttm_workbook(document):
     return output.getvalue()
 
 
+def search_fields(record, excluded=()):
+    fields = {}
+    for key, value in record.items():
+        if key in excluded or value is None or value == "" or value == [] or value == {}:
+            continue
+        fields[key] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return fields
+
+
+def architecture_search_records(document):
+    labels = {**DEFAULT_LAYER_NAMES, **document.get("layer_names", {})}
+    for layer in ordered_layers(document):
+        yield "Layer", labels[layer], "", {"layer": layer}, {"name": labels[layer], "id": layer}
+    domains = {domain["id"]: domain["name"] for domain in document["domains"]}
+    containers = [*document["domains"], *document.get("data_products", [])]
+    for container in containers:
+        name = container["name"]
+        kind = "Data product" if "domain_ids" in container else "Domain"
+        target = {"container": container["id"], "product": kind == "Data product"}
+        fields = search_fields(container, ("layers",))
+        if target["product"]:
+            fields["source_domains"] = ", ".join(domains.get(key, key) for key in container["domain_ids"])
+        yield kind, name, "", target, fields
+        for layer, model in container["layers"].items():
+            layer_target = {**target, "layer": layer}
+            context = f"{name} / {labels.get(layer, layer)}"
+            tables_by_id = {table["id"]: table for table in model["tables"]}
+            for table in model["tables"]:
+                table_target = {**layer_target, "table": table["id"]}
+                yield "Table", table["name"], context, table_target, search_fields(table, ("columns",))
+                for column in table["columns"]:
+                    yield "Column", column["name"], f"{context} / {table['name']}", {
+                        **table_target, "column": column["id"],
+                    }, search_fields(column)
+            for relation in model["relationships"]:
+                source = tables_by_id.get(relation.get("fromTable"), {})
+                destination = tables_by_id.get(relation.get("toTable"), {})
+                def endpoint(table, column_id):
+                    column = next((item for item in table.get("columns", []) if item["id"] == column_id), {})
+                    return ".".join(part for part in (table.get("name"), column.get("name")) if part)
+                title = f"{endpoint(source, relation.get('fromColumn'))} → {endpoint(destination, relation.get('toColumn'))}"
+                yield "Relationship", title, context, {
+                    **layer_target, "table": relation.get("fromTable"), "relationship": relation["id"],
+                }, search_fields(relation)
+
+
+def architecture_search(connection, query, offset):
+    row = connection.execute("SELECT document FROM architecture_state WHERE id = 1").fetchone()
+    if not row:
+        return {"total": 0, "results": []}
+    document = normalize_document(json.loads(row[0]))
+    phrase = query.casefold()
+    terms = tuple(dict.fromkeys(phrase.split()))
+    matches = []
+
+    for kind, title, context, target, fields in architecture_search_records(document):
+        title_key = title.casefold()
+        fields_key = [(field, value, value.casefold()) for field, value in fields.items()]
+        haystack = " ".join([title_key, kind.casefold(), context.casefold(),
+                             *(f"{field} {value}" for field, _, value in fields_key)])
+        if not all(term in haystack for term in terms):
+            continue
+        content = [(field, value, folded) for field, value, folded in fields_key
+                   if any(term in folded or term in field.casefold() for term in terms)]
+        content.sort(key=lambda item: (phrase in item[2], sum(term in item[2] for term in terms)), reverse=True)
+        snippets = []
+        for field, value, folded in content[:3]:
+            positions = [folded.find(term) for term in terms if term in folded]
+            start = max(0, min(positions, default=0) - 45)
+            snippet = ("…" if start else "") + value[start:start + 180]
+            snippets.append({"field": field, "value": snippet + ("…" if len(value) > start + 180 else "")})
+        score = (title_key == phrase, title_key.startswith(phrase), phrase in title_key,
+                 sum(term in title_key for term in terms))
+        matches.append((score, {
+            "kind": kind, "title": title, "context": context, "target": target,
+            "snippets": snippets,
+        }))
+
+    matches.sort(key=lambda item: item[0], reverse=True)
+    return {"total": len(matches), "results": [item[1] for item in matches[offset:offset + 25]]}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "MedallionStudio/1.0"
 
@@ -248,6 +348,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/api/search":
+            try:
+                params = parse_qs(urlparse(self.path).query)
+                query = params.get("q", [""])[0].strip()
+                offset = int(params.get("offset", ["0"])[0])
+                if len(query) > 120 or offset < 0:
+                    raise ValueError("Invalid search parameters.")
+                if not query:
+                    self.send_json(200, {"results": [], "total": 0})
+                    return
+                connection, _, _ = connect()
+                try:
+                    result = architecture_search(connection, query, offset)
+                finally:
+                    connection.close()
+                self.send_json(200, result)
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except Exception as error:
+                self.log_error("Architecture search failed: %s", error)
+                self.send_json(500, {"error": "Architecture search failed. Check the application server log for details."})
+            return
         if path == "/api/export/sttm":
             try:
                 connection, _, _ = connect()
@@ -491,8 +613,10 @@ def normalize_document(document):
                     relation for relation in legacy_silver.get("relationships", [])
                     if not isinstance(relation, dict) or relation.get("id") not in existing_relationships
                 )
-        layers.setdefault("silver_standardized", {"tables": [], "relationships": []})
-        layers.setdefault("silver_integrated", {"tables": [], "relationships": []})
+        domain_order = document.get("domain_layer_order")
+        for layer in ("silver_standardized", "silver_integrated"):
+            if not isinstance(domain_order, list) or layer in domain_order:
+                layers.setdefault(layer, {"tables": [], "relationships": []})
         layers.setdefault("gold", {"tables": [], "relationships": []})
         if isinstance(layers.get("bronze"), dict) and domain.get("source_systems"):
             default_source = domain["source_systems"][0]
@@ -578,6 +702,26 @@ def validate_document(document):
     data_products = document.get("data_products", [])
     if not isinstance(data_products, list) or len(data_products) > 500:
         raise ValueError("Architecture cannot contain more than 500 data products.")
+    layer_names = document.get("layer_names", {})
+    if not isinstance(layer_names, dict):
+        raise ValueError("Layer names must be an object.")
+    for layer_id, name in layer_names.items():
+        if layer_id not in DEFAULT_LAYER_NAMES and not re.fullmatch(
+            r"layer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", layer_id
+        ):
+            raise ValueError("Invalid layer ID.")
+        if not isinstance(name, str) or not name.strip() or len(name) > 80 or re.search(r"[\x00-\x1f]", name):
+            raise ValueError("Layer names must contain 1 to 80 characters on a single line.")
+    if "domain_layer_order" in document:
+        order = document["domain_layer_order"]
+        allowed = (set(DEFAULT_LAYER_NAMES) | set(layer_names)) - {"gold"}
+        if (not isinstance(order, list) or any(not isinstance(layer, str) or layer not in allowed for layer in order)
+                or len(order) != len(set(order)) or set(layer_names) - {*order, "gold"}):
+            raise ValueError("Domain layer order must list each active domain layer once.")
+    layer_order = ordered_layers(document)
+    names = {layer: layer_names.get(layer, DEFAULT_LAYER_NAMES.get(layer)) for layer in layer_order}
+    if len({name.strip().lower() for name in names.values()}) != len(names):
+        raise ValueError("Layer names must be unique.")
     domain_ids = set()
     container_ids = set()
     table_index = {}
@@ -630,7 +774,10 @@ def validate_document(document):
         layers = domain.get("layers")
         if not isinstance(layers, dict):
             raise ValueError("Every domain must define its layers.")
-        for layer_name in ("bronze", "silver_standardized", "silver_integrated", "gold"):
+        for layer_name in layers.keys() - set(layer_order):
+            if layer_name in DEFAULT_LAYER_NAMES or layer_name.startswith("layer-"):
+                raise ValueError("A domain contains a layer outside the active layer order.")
+        for layer_name in layer_order:
             layer = layers.get(layer_name)
             validate_layer(domain, layer_name, layer, set(normalized_sources))
             if layer_name == "gold" and (layer["tables"] or layer["relationships"]):
@@ -661,7 +808,6 @@ def validate_document(document):
             raise ValueError("Every data product must define a Gold layer.")
         validate_layer(product, "gold", layers["gold"])
 
-    layer_order = ("bronze", "silver_standardized", "silver_integrated", "gold")
     containers = [*document["domains"], *data_products]
     for container in containers:
         for layer_name in layer_order:

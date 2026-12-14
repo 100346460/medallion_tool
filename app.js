@@ -4,16 +4,25 @@ const layerInfo = {
   silver_integrated: "Integrated data models combining standardized entities across source domains.",
   gold: "Business-ready models shaped for reporting and analytics."
 };
-const layerLabels = {
+const defaultLayerLabels = {
   bronze: "Bronze",
   silver_standardized: "Silver standardized",
   silver_integrated: "Silver integrated",
   gold: "Gold"
 };
-const layerOrder = ["bronze", "silver_standardized", "silver_integrated", "gold"];
-const domainLayerOrder = layerOrder.slice(0, 3);
+const layerNames = () => state.architecture.layer_names ?? {};
+const layerLabel = layer => layerNames()[layer] ?? defaultLayerLabels[layer];
+const customLayers = () => Object.keys(layerNames()).filter(layer => layer.startsWith("layer-"));
+const domainLayers = () => state.architecture.domain_layer_order ?? ["bronze", "silver_standardized", "silver_integrated", ...customLayers()];
+const silverLayers = ["silver_standardized", "silver_integrated"];
+const groupedSilver = layers => {
+  const index = layers.indexOf(silverLayers[0]);
+  return index >= 0 && layers[index + 1] === silverLayers[1];
+};
+const architectureLayers = () => [...domainLayers(), "gold"];
+const emptyLayer = () => ({ tables: [], relationships: [] });
 
-const state = { architecture: null, domainId: null, dataProductId: null, layer: "bronze", selectedTableId: null, expandedTableId: null, diagramZoom: 1, silverFlow: false, silverFlowSelected: null, view: "designer", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
+const state = { architecture: null, domainId: null, dataProductId: null, layer: "bronze", selectedTableId: null, expandedTableId: null, diagramZoom: 1, silverFlow: false, silverFlowSelected: null, view: "overview", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
 const $ = (selector, root = document) => root.querySelector(selector);
 const makeId = () => crypto.randomUUID();
 const currentDomain = () => state.architecture.domains.find(domain => domain.id === state.domainId);
@@ -38,8 +47,8 @@ function taskLinkUrl(value) {
 }
 
 function sourceTableEntries(layerName, excludedTableId = null) {
-  const maxLayer = layerOrder.indexOf(layerName);
-  return modelContainers().flatMap(domain => layerOrder.slice(0, maxLayer + 1).flatMap(layer => (
+  const maxLayer = architectureLayers().indexOf(layerName);
+  return modelContainers().flatMap(domain => architectureLayers().slice(0, maxLayer + 1).flatMap(layer => (
     (domain.layers[layer]?.tables ?? [])
       .filter(table => !(domain.id === currentModelId() && layer === state.layer && table.id === excludedTableId))
       .map(table => ({ domain, layer, table }))
@@ -59,7 +68,7 @@ function sameTableReference(left, right) {
 }
 
 function sourceTableLabel(entry) {
-  return `${entry.domain.name} / ${layerLabels[entry.layer]} / ${entry.table.name}`;
+  return `${entry.domain.name} / ${layerLabel(entry.layer)} / ${entry.table.name}`;
 }
 
 function selectedJsonValues(select) {
@@ -111,7 +120,7 @@ function columnLineageEntry(domainId, layer, table, column) {
 }
 
 function columnLineageLabel(entry) {
-  return `${entry.domain.name} / ${layerLabels[entry.layer]} / ${entry.table.name}.${entry.column.name}`;
+  return `${entry.domain.name} / ${layerLabel(entry.layer)} / ${entry.table.name}.${entry.column.name}`;
 }
 
 function openColumnLineage(domainId, layerName, tableId, columnId) {
@@ -121,7 +130,7 @@ function openColumnLineage(domainId, layerName, tableId, columnId) {
   const downstream = new Map();
   const tableEntries = new Map();
   for (const domain of modelContainers()) {
-    for (const layer of layerOrder) {
+    for (const layer of architectureLayers()) {
       for (const table of domain.layers[layer]?.tables ?? []) {
         const tableKey = JSON.stringify({ domain_id: domain.id, layer, table_id: table.id });
         tableEntries.set(tableKey, { domain, layer, table, key: tableKey });
@@ -189,11 +198,11 @@ function openColumnLineage(domainId, layerName, tableId, columnId) {
     !(entry.column.source_columns ?? []).some(reference => sameTableReference(reference, tableReference))
   ));
 
-  root.innerHTML = `<div class="modal-backdrop column-lineage-backdrop"><section class="modal column-lineage-modal" role="dialog" aria-modal="true" aria-labelledby="column-lineage-title" tabindex="-1"><div class="modal-head"><div><h2 id="column-lineage-title">Column lineage</h2><p class="column-lineage-subtitle">${esc(columnLineageLabel(selected))}</p></div><button type="button" class="modal-close" aria-label="Close">×</button></div><div class="modal-body column-lineage-body"><div class="lineage-focus-summary"><span>Selected column</span><strong>${esc(selected.table.name)}.${esc(selected.column.name)}</strong><small>${esc(selected.domain.name)} · ${esc(layerLabels[selected.layer])}</small></div><div class="lineage-graph"></div></div><div class="modal-foot"><span class="lineage-direction-legend">← Upstream <span>Selected</span> Downstream →</span><button type="button" class="button button-quiet modal-cancel">Close</button></div></section></div>`;
+  root.innerHTML = `<div class="modal-backdrop column-lineage-backdrop"><section class="modal column-lineage-modal" role="dialog" aria-modal="true" aria-labelledby="column-lineage-title" tabindex="-1"><div class="modal-head"><div><h2 id="column-lineage-title">Column lineage</h2><p class="column-lineage-subtitle">${esc(columnLineageLabel(selected))}</p></div><button type="button" class="modal-close" aria-label="Close">×</button></div><div class="modal-body column-lineage-body"><div class="lineage-focus-summary"><span>Selected column</span><strong>${esc(selected.table.name)}.${esc(selected.column.name)}</strong><small>${esc(selected.domain.name)} · ${esc(layerLabel(selected.layer))}</small></div><div class="lineage-graph"></div></div><div class="modal-foot"><span class="lineage-direction-legend">← Upstream <span>Selected</span> Downstream →</span><button type="button" class="button button-quiet modal-cancel">Close</button></div></section></div>`;
 
   const renderTableCard = node => {
     const isSelected = node.key === selectedTableKey && node.depth === 0;
-    const heading = `${node.domain.name} / ${layerLabels[node.layer]}`;
+    const heading = `${node.domain.name} / ${layerLabel(node.layer)}`;
     const columns = node.table.columns.map(column => {
       const key = columnLineageKey(columnReference(node, column));
       const active = node.columns.has(key);
@@ -337,7 +346,7 @@ function lineageDependents(target, columnId = null, excludedContainerId = null) 
   const dependents = [];
   for (const domain of modelContainers()) {
     if (domain.id === excludedContainerId) continue;
-    for (const layer of layerOrder) {
+    for (const layer of architectureLayers()) {
       for (const table of domain.layers[layer]?.tables ?? []) {
         for (const column of table.columns) {
           const usesTable = (column.source_tables ?? []).some(reference => sameTableReference(reference, target));
@@ -345,7 +354,7 @@ function lineageDependents(target, columnId = null, excludedContainerId = null) 
             sameTableReference(reference, target) && (columnId === null || reference.column_id === columnId)
           ));
           if (usesTable && (columnId === null || usesColumn) || usesColumn) {
-            dependents.push(`${domain.name} / ${layerLabels[layer]} / ${table.name}.${column.name}`);
+            dependents.push(`${domain.name} / ${layerLabel(layer)} / ${table.name}.${column.name}`);
           }
         }
       }
@@ -369,6 +378,8 @@ async function initialize() {
     $(".status-dot").classList.add("error");
     $("#domain-title").textContent = "Could not load architecture";
     $("#domain-subtitle").textContent = error.message;
+    const overviewStatus = $("#architecture-load-status");
+    if (overviewStatus) overviewStatus.textContent = `Could not load architecture. ${error.message}`;
     $("#save-state").classList.add("error");
     $("#save-state").innerHTML = '<span class="save-dot"></span>Connection error';
   }
@@ -376,6 +387,11 @@ async function initialize() {
 
 function render() {
   if (!state.architecture) return;
+  if (!architectureLayers().includes(state.layer)) {
+    state.layer = architectureLayers()[0];
+    state.selectedTableId = null;
+    state.expandedTableId = null;
+  }
   if (!currentDomain()) state.domainId = state.architecture.domains[0]?.id ?? null;
   if (state.layer === "gold") {
     const productsForDomain = state.architecture.data_products.filter(product => product.domain_ids.includes(state.domainId));
@@ -401,10 +417,9 @@ function render() {
   $("#manage-relationships").disabled = !currentLayer();
   $("#edit-domain").hidden = Boolean(product);
   $("#edit-data-product").hidden = !product;
-  $("#breadcrumb-domain").textContent = context?.name ?? "No domains";
   $("#domain-title").textContent = context?.name ?? "Create your first domain";
   $("#domain-subtitle").textContent = product
-    ? `Gold data product · Fed by ${product.domain_ids.map(id => modelContainer(id)?.name).filter(Boolean).join(", ")}.${product.description ? ` ${product.description}` : ""}`
+    ? `${layerLabel("gold")} data product · Fed by ${product.domain_ids.map(id => modelContainer(id)?.name).filter(Boolean).join(", ")}.${product.description ? ` ${product.description}` : ""}`
     : domain?.source_systems?.length
       ? `Source systems · ${domain.source_systems.join(", ")}`
       : "Organize your data models across the medallion layers.";
@@ -420,35 +435,40 @@ function render() {
     : "";
   if (domain && !product) $("#domain-task-link-edit").addEventListener("click", () => openDomainModal(domain));
   $("#layer-description").textContent = product
-    ? `Gold data product · ${product.domain_ids.map(id => modelContainer(id)?.name).filter(Boolean).join(", ")}`
+    ? `${layerLabel("gold")} data product · ${product.domain_ids.map(id => modelContainer(id)?.name).filter(Boolean).join(", ")}`
     : state.layer === "gold"
-      ? "Business-ready Gold outputs combine data from one or more domains."
-      : layerInfo[state.layer];
-  $("#count-bronze").textContent = domain?.layers.bronze.tables.length ?? 0;
-  $("#count-silver").textContent = domain
-    ? domain.layers.silver_standardized.tables.length + domain.layers.silver_integrated.tables.length
-    : 0;
-  $("#count-silver-standardized").textContent = domain?.layers.silver_standardized.tables.length ?? 0;
-  $("#count-silver-integrated").textContent = domain?.layers.silver_integrated.tables.length ?? 0;
-  $("#count-gold").textContent = productsForDomain.length;
-  $("#silver-subtabs").hidden = !state.layer.startsWith("silver_");
+      ? `Business-ready ${layerLabel("gold")} outputs combine data from one or more domains.`
+      : layerInfo[state.layer] ?? "Domain modeling layer.";
+  const layers = domainLayers();
+  const silverGrouped = groupedSilver(layers);
+  const tableCount = layer => domain?.layers[layer]?.tables.length ?? 0;
+  const renderTab = (layer, count, group = false) => {
+    const active = group ? silverLayers.includes(state.layer) : state.layer === layer;
+    const color = layer.startsWith("silver") ? "silver" : layer;
+    const symbol = ["bronze", "silver", "gold"].includes(color)
+      ? `<span class="layer-symbol ${color}-symbol" aria-hidden="true">◈</span>`
+      : "";
+    const target = group ? 'data-layer-group="silver"' : `data-layer="${layer}"`;
+    return `<button type="button" class="layer-tab${active ? " active" : ""}" ${target}>${symbol}${group ? "Silver" : esc(layerLabel(layer))}<span class="layer-count">${count}</span></button>`;
+  };
+  $("#layer-tabs").innerHTML = layers.map(layer => {
+    if (silverGrouped && layer === silverLayers[0]) return renderTab("silver", silverLayers.reduce((total, id) => total + tableCount(id), 0), true);
+    if (silverGrouped && layer === silverLayers[1]) return "";
+    return renderTab(layer, tableCount(layer));
+  }).join("") + renderTab("gold", productsForDomain.length);
+  $("#silver-subtabs").hidden = !silverGrouped || !silverLayers.includes(state.layer);
+  $("#silver-subtabs").innerHTML = silverGrouped ? silverLayers.map(layer => `<button type="button" class="silver-subtab${layer === state.layer ? " active" : ""}" data-layer="${layer}">${esc(layerLabel(layer))}<span class="layer-count">${tableCount(layer)}</span></button>`).join("") : "";
   $("#gold-subtabs").hidden = state.layer !== "gold";
   $("#gold-subtabs").innerHTML = productsForDomain.length
     ? productsForDomain.map(item => `<button class="gold-subtab${item.id === product?.id ? " active" : ""}" type="button" data-product="${esc(item.id)}">${esc(item.name)}<span class="layer-count">${item.layers.gold.tables.length}</span></button>`).join("")
-    : '<span class="gold-subtabs-empty">No Gold products feed this domain.</span><button class="gold-subtab-add" type="button" data-add-data-product>＋ Create data product</button>';
-  document.querySelectorAll(".layer-tab").forEach(tab => {
-    const active = tab.dataset.layer ? tab.dataset.layer === state.layer : tab.dataset.layerGroup === "silver" && state.layer.startsWith("silver_");
-    tab.classList.toggle("active", active);
-  });
-  document.querySelectorAll(".silver-subtab").forEach(tab => tab.classList.toggle("active", tab.dataset.layer === state.layer));
-  $("#empty-layer").textContent = layerLabels[state.layer].toLowerCase();
+    : '<span class="gold-subtabs-empty">No data products for this domain.</span><button class="gold-subtab-add" type="button" data-add-data-product>＋ Create data product</button>';
   if (state.layer === "gold" && !product) {
-    $("#empty-state h2").textContent = "Create a Gold data product";
-    $("#empty-state p").textContent = "Gold tables belong to data products, which can combine multiple domains.";
+    $("#empty-state h2").textContent = `Create a ${layerLabel("gold")} data product`;
+    $("#empty-state p").textContent = `${layerLabel("gold")} tables belong to data products, which can combine multiple domains.`;
     $("#empty-add-table").textContent = "＋ Create data product";
   } else {
     $("#empty-state h2").textContent = "This layer is ready for its first model";
-    $("#empty-state p").innerHTML = `Add a table to start mapping the structure of your <span id="empty-layer">${esc(layerLabels[state.layer].toLowerCase())}</span> data.`;
+    $("#empty-state p").innerHTML = `Add a table to start mapping the structure of your <span id="empty-layer">${esc(layerLabel(state.layer).toLowerCase())}</span> data.`;
     $("#empty-add-table").textContent = "＋ Add your first table";
   }
   renderDiagram();
@@ -468,8 +488,10 @@ function setView(view) {
   if (overview) {
     $("#architecture-grid-scroll").scrollLeft = 0;
     requestAnimationFrame(renderArchitectureLinks);
+  } else if (state.architecture) {
+    requestAnimationFrame(renderConnections);
+    requestAnimationFrame(renderSilverFlowLinks);
   }
-  $("#breadcrumb-domain").textContent = overview ? "Architecture map" : (currentModelContainer() ?? currentDomain())?.name ?? "No domains";
   $(".footer > span:first-child").innerHTML = overview
     ? 'MEDALLION STUDIO <span class="footer-separator">·</span> ARCHITECTURE MAP'
     : 'MEDALLION STUDIO <span class="footer-separator">·</span> MODEL DESIGNER';
@@ -482,7 +504,7 @@ function renderDomains() {
     return;
   }
   list.innerHTML = state.architecture.domains.map((domain, index) => {
-    const count = domainLayerOrder.reduce((sum, layer) => sum + domain.layers[layer].tables.length, 0);
+    const count = domainLayers().reduce((sum, layer) => sum + domain.layers[layer].tables.length, 0);
     const isProductSource = state.layer === "gold" && currentDataProduct()?.domain_ids.includes(domain.id);
     return `<button class="domain-item ${domain.id === state.domainId || isProductSource ? "active" : ""}" data-domain="${esc(domain.id)}"><span class="domain-glyph">${["◉", "◌", "◇", "▦"][index % 4]}</span><span>${esc(domain.name)}</span><span class="domain-table-count">${count}</span></button>`;
   }).join("");
@@ -502,21 +524,22 @@ function renderArchitectureOverview() {
   ].map(([label, count]) => `<div class="architecture-stat"><span>${esc(label)}</span><strong>${count}</strong></div>`).join("");
 
   const grid = $("#architecture-grid");
-  if (!domains.length) {
-    grid.innerHTML = '<div class="architecture-empty"><strong>No data domains yet</strong><p>Add a domain to start mapping its flow from source systems through Bronze, Silver, and Gold.</p><button class="button button-primary" id="empty-overview-add-domain">＋ Add your first domain</button></div>';
-    $("#empty-overview-add-domain").addEventListener("click", () => openDomainModal());
-    return;
-  }
-
-  const layerHeaders = [
-    ["bronze", "Bronze", "Raw ingestion"],
-    ["silver_standardized", "Silver standardized", "Cleaned per domain"],
-    ["silver_integrated", "Silver integrated", "Cross-domain models"]
-  ];
-  const headers = layerHeaders.map(([layer, name, subtitle]) => `<div class="overview-column-header ${layer}"><span class="layer-symbol ${layer.startsWith("silver_") ? "silver" : layer}-symbol">◈</span><span><strong>${name}</strong><small>${subtitle}</small></span></div>`);
+  const emptyDomains = domains.length ? "" : '<div class="architecture-empty"><strong>No data domains yet</strong><p>Add a domain to start mapping its layers.</p><button class="button button-primary" id="empty-overview-add-domain">＋ Add your first domain</button></div>';
+  const subtitles = { bronze: "Raw ingestion", silver_standardized: "Cleaned per domain", silver_integrated: "Cross-domain models" };
+  const renameButton = layer => `<button type="button" class="mini-button" data-rename-layer="${layer}" aria-label="Rename ${esc(layerLabel(layer))} layer">Rename</button>`;
+  const layerMenu = (layer, actions) => `<details class="overview-layer-menu" name="overview-layer-menu" data-layer-menu="${layer}"><summary class="mini-button" aria-label="Actions for ${esc(layerLabel(layer))}">…</summary><div class="overview-layer-actions">${actions}</div></details>`;
+  const layers = domainLayers();
+  const headers = layers.map((layer, index) => {
+    const name = esc(layerLabel(layer));
+    const moveButton = (direction, label, arrow, disabled) => `<button type="button" class="mini-button" data-move-layer="${layer}" data-direction="${direction}" aria-label="Move ${name} ${label}" title="Move ${label}" ${disabled ? "disabled" : ""}>${arrow}</button>`;
+    const removeButton = `<button type="button" class="mini-button delete" data-remove-layer="${layer}" aria-label="Remove ${name} layer" title="Remove layer">×</button>`;
+    const actions = renameButton(layer) + moveButton(-1, "left", "←", index === 0)
+      + moveButton(1, "right", "→", index === layers.length - 1) + removeButton;
+    return `<div class="overview-column-header"><span><strong>${name}</strong><small>${subtitles[layer] ?? ""}</small></span>${layerMenu(layer, actions)}</div>`;
+  });
   const header = `<div class="overview-grid-header"><div class="overview-domain-header">DATA DOMAIN</div><div class="overview-column-header source-system"><span class="layer-symbol">⌘</span><span><strong>Source systems</strong><small>Origins of data</small></span></div><div class="overview-header-flow" aria-hidden="true"></div>${headers.map((item, index) => `${item}${index < headers.length - 1 ? '<div class="overview-header-flow" aria-hidden="true"></div>' : ""}`).join("")}</div>`;
   const rows = domains.map((domain, index) => {
-    const total = domainLayerOrder.reduce((count, layer) => count + domain.layers[layer].tables.length, 0);
+    const total = domainLayers().reduce((count, layer) => count + domain.layers[layer].tables.length, 0);
     const domainCell = `<div class="overview-domain-cell"><div class="overview-domain-identity"><span class="domain-glyph">${["◉", "◌", "◇", "▦"][index % 4]}</span><span><strong>${esc(domain.name)}</strong></span></div><span class="overview-domain-total">${total} table${total === 1 ? "" : "s"}</span></div>`;
     const sourceSystems = domain.source_systems ?? (domain.source ? [domain.source] : []);
     const sourceItems = sourceSystems.length
@@ -529,9 +552,9 @@ function renderArchitectureOverview() {
       const names = tables.slice(0, 3).map(table => `<span class="overview-table-name" title="${esc(table.name)}"><span>▤</span>${esc(table.name)}</span>`).join("");
       const more = tables.length > 3 ? `<span class="overview-more">+${tables.length - 3} more</span>` : "";
       const empty = tables.length ? "" : '<span class="overview-no-tables">No tables modeled</span>';
-      return `<button type="button" class="overview-layer ${layer}${layer.startsWith("silver_") ? " silver" : ""}${tables.length ? "" : " is-empty"}" data-domain="${esc(domain.id)}" data-layer="${layer}" aria-label="Open ${esc(domain.name)} ${layerLabels[layer]} ERD, ${tables.length} table${tables.length === 1 ? "" : "s"}, ${model.relationships.length} relationship${model.relationships.length === 1 ? "" : "s"}"><span class="overview-layer-meta"><strong>${tables.length} table${tables.length === 1 ? "" : "s"}</strong><span>${model.relationships.length} rel.</span></span><span class="overview-table-list">${names}${more}${empty}</span><span class="overview-open-label">Open ERD <span aria-hidden="true">↗</span></span></button>`;
+      return `<button type="button" class="overview-layer ${layer}${layer.startsWith("silver_") ? " silver" : ""}${tables.length ? "" : " is-empty"}" data-domain="${esc(domain.id)}" data-layer="${layer}" aria-label="Open ${esc(domain.name)} ${esc(layerLabel(layer))} ERD, ${tables.length} table${tables.length === 1 ? "" : "s"}, ${model.relationships.length} relationship${model.relationships.length === 1 ? "" : "s"}"><span class="overview-layer-meta"><strong>${tables.length} table${tables.length === 1 ? "" : "s"}</strong><span>${model.relationships.length} rel.</span></span><span class="overview-table-list">${names}${more}${empty}</span><span class="overview-open-label">Open ERD <span aria-hidden="true">↗</span></span></button>`;
     };
-    return `<div class="overview-row" data-domain-row="${esc(domain.id)}">${domainCell}${sourceCell}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("bronze")}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("silver_standardized")}<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell("silver_integrated")}</div>`;
+    return `<div class="overview-row" data-domain-row="${esc(domain.id)}">${domainCell}${sourceCell}${domainLayers().map(layer => `<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell(layer)}`).join("")}</div>`;
   }).join("");
   const productCards = state.architecture.data_products.map(product => {
     const sourceDomains = product.domain_ids.map(id => state.architecture.domains.find(domain => domain.id === id)).filter(Boolean);
@@ -541,9 +564,9 @@ function renderArchitectureOverview() {
     const tables = product.layers.gold.tables;
     const preview = tables.slice(0, 3).map(table => `<span class="overview-table-name" title="${esc(table.name)}"><span>▤</span>${esc(table.name)}</span>`).join("");
     const more = tables.length > 3 ? `<span class="overview-more">+${tables.length - 3} more</span>` : "";
-    return `<article class="overview-product-card" data-product-id="${esc(product.id)}"><div class="overview-product-main"><div class="overview-product-heading-row"><span class="overview-product-icon" aria-hidden="true">◇</span><div class="overview-product-identity"><strong>${esc(product.name)}</strong><small>${esc(product.description || "Gold data product")}</small></div></div><div class="overview-product-actions-row"><span class="overview-product-count">${tables.length} Gold table${tables.length === 1 ? "" : "s"}</span><div class="overview-product-actions"><button type="button" class="mini-button" data-product-open="${esc(product.id)}">Open ERD <span aria-hidden="true">↗</span></button><button type="button" class="mini-button" data-product-edit="${esc(product.id)}">Edit</button></div></div></div><div class="overview-product-sources"><strong>Fed by</strong><div class="overview-product-source-list">${sources}</div></div>${tables.length ? `<div class="overview-product-tables">${preview}${more}</div>` : '<div class="overview-no-tables">No Gold tables yet</div>'}</article>`;
+    return `<article class="overview-product-card" data-product-id="${esc(product.id)}"><div class="overview-product-main"><div class="overview-product-heading-row"><span class="overview-product-icon" aria-hidden="true">◇</span><div class="overview-product-identity"><strong>${esc(product.name)}</strong><small>${esc(product.description || `${layerLabel("gold")} data product`)}</small></div></div><div class="overview-product-actions-row"><span class="overview-product-count">${tables.length} ${esc(layerLabel("gold"))} table${tables.length === 1 ? "" : "s"}</span><div class="overview-product-actions"><button type="button" class="mini-button" data-product-open="${esc(product.id)}">Open ERD <span aria-hidden="true">↗</span></button><button type="button" class="mini-button" data-product-edit="${esc(product.id)}">Edit</button></div></div></div><div class="overview-product-sources"><strong>Fed by</strong><div class="overview-product-source-list">${sources}</div></div>${tables.length ? `<div class="overview-product-tables">${preview}${more}</div>` : `<div class="overview-no-tables">No ${esc(layerLabel("gold"))} tables yet</div>`}</article>`;
   }).join("");
-  grid.innerHTML = `<div class="architecture-map-layout"><svg class="architecture-flow-links" aria-hidden="true"><defs><marker id="architecture-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs></svg><div class="architecture-domain-map">${header}${rows}</div><section class="overview-products"><div class="overview-products-heading"><div><h2>Gold data products</h2><p>Arrows show feeding domains.</p></div></div>${productCards ? `<div class="overview-products-grid">${productCards}</div>` : '<div class="overview-products-empty">Create a data product to define a cross-domain Gold output.</div>'}</section></div>`;
+  grid.innerHTML = `<div class="architecture-map-layout" style="--map-min-width: ${Math.max(760, 455 + layers.length * 145)}px"><svg class="architecture-flow-links" aria-hidden="true"><defs><marker id="architecture-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs></svg><div class="architecture-domain-map">${header}${rows}${emptyDomains}</div><section class="overview-products"><div class="overview-products-heading"><div><h2>${esc(layerLabel("gold"))} data products</h2><p>Arrows show feeding domains.</p></div>${layerMenu("gold", renameButton("gold"))}</div>${productCards ? `<div class="overview-products-grid">${productCards}</div>` : '<div class="overview-products-empty">Create a data product to define a cross-domain output.</div>'}</section></div>`;
   requestAnimationFrame(renderArchitectureLinks);
 }
 
@@ -559,7 +582,8 @@ function renderArchitectureLinks() {
   svg.setAttribute("height", String(height));
   svg.querySelectorAll(".architecture-flow-link").forEach(path => path.remove());
 
-  const sources = [...layout.querySelectorAll('.overview-layer[data-layer="silver_integrated"]')];
+  const finalDomainLayer = domainLayers().at(-1);
+  const sources = [...layout.querySelectorAll(".overview-layer")].filter(card => card.dataset.layer === finalDomainLayer);
   const products = [...layout.querySelectorAll(".overview-product-card")];
   for (const product of state.architecture.data_products) {
     const target = products.find(card => card.dataset.productId === product.id);
@@ -745,7 +769,7 @@ function silverFlowData() {
 }
 
 function renderSilverFlow() {
-  const enabled = state.layer === "silver_standardized" || state.layer === "silver_integrated";
+  const enabled = silverLayers.includes(state.layer) && silverLayers.every(layer => domainLayers().includes(layer));
   if (!enabled) state.silverFlow = false;
   const toggle = $("#toggle-silver-flow");
   toggle.hidden = !enabled;
@@ -1139,6 +1163,88 @@ async function openVersionHistory() {
   }
 }
 
+function openLayerNameModal(layer = null) {
+  const title = layer ? "Rename layer" : "Add layer";
+  const content = `<label class="field-label" for="layer-name">Layer name</label><input class="field-input" id="layer-name" name="name" required maxlength="80" value="${esc(layer ? layerLabel(layer) : "")}">${layer ? "" : '<p class="copy-layer-intro">Adds a column to every domain before the data products.</p>'}`;
+  showModal(title, content, form => {
+    const name = form.get("name").trim();
+    if (!name) throw new Error("Enter a layer name.");
+    if (/[\x00-\x1f]/.test(name)) throw new Error("Enter a layer name on a single line.");
+    if (architectureLayers().some(id => id !== layer && layerLabel(id).toLowerCase() === name.toLowerCase())) {
+      throw new Error("A layer with that name already exists.");
+    }
+    const id = layer ?? `layer-${makeId()}`;
+    if (!layer) state.architecture.domain_layer_order = [...domainLayers(), id];
+    (state.architecture.layer_names ??= {})[id] = name;
+    if (!layer) {
+      for (const domain of state.architecture.domains) domain.layers[id] = emptyLayer();
+    }
+    mutateAndRender();
+    const button = $(`[data-layer-menu="${id}"] summary`);
+    if (button) button.focus();
+  }, layer ? "Save name" : "Add layer");
+  $("#layer-name").focus();
+  $("#layer-name").select();
+}
+
+function moveDomainLayer(layer, direction) {
+  const order = [...domainLayers()];
+  const index = order.indexOf(layer);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= order.length) return;
+  [order[index], order[target]] = [order[target], order[index]];
+  const positions = new Map([...order, "gold"].map((id, position) => [id, position]));
+  for (const container of modelContainers()) {
+    for (const [targetLayer, model] of Object.entries(container.layers)) {
+      for (const table of model.tables) {
+        const invalid = table.columns.some(column =>
+          [...(column.source_tables ?? []), ...(column.source_columns ?? [])]
+            .some(reference => positions.get(reference.layer) > positions.get(targetLayer))
+        );
+        if (invalid) {
+          alert(`This move would put a source layer after "${table.name}" in ${layerLabel(targetLayer)}. Update its lineage before moving the layer.`);
+          return;
+        }
+      }
+    }
+  }
+  state.architecture.domain_layer_order = order;
+  mutateAndRender();
+  const menu = $(`[data-layer-menu="${layer}"]`);
+  if (menu) {
+    menu.open = true;
+    const moveButton = $(`[data-direction="${direction}"]:enabled`, menu);
+    (moveButton ?? $("summary", menu)).focus();
+  }
+}
+
+function removeDomainLayer(layer) {
+  const order = domainLayers();
+  const index = order.indexOf(layer);
+  if (index < 0) return;
+  for (const container of modelContainers()) {
+    for (const [targetLayer, model] of Object.entries(container.layers)) {
+      if (targetLayer === layer) continue;
+      const dependent = model.tables.find(table => table.columns.some(column =>
+        [...(column.source_tables ?? []), ...(column.source_columns ?? [])].some(reference => reference.layer === layer)
+      ));
+      if (dependent) {
+        alert(`"${dependent.name}" in ${layerLabel(targetLayer)} uses ${layerLabel(layer)} as a lineage source. Remove that reference before deleting the layer.`);
+        return;
+      }
+    }
+  }
+  const tables = state.architecture.domains.reduce((count, domain) => count + domain.layers[layer].tables.length, 0);
+  const contents = tables ? ` This also deletes its ${tables} table${tables === 1 ? "" : "s"} and any relationships in the layer.` : "";
+  if (!confirm(`Remove "${layerLabel(layer)}" from all domains?${contents}`)) return;
+  state.architecture.domain_layer_order = order.filter(id => id !== layer);
+  if (state.architecture.layer_names) delete state.architecture.layer_names[layer];
+  for (const domain of state.architecture.domains) delete domain.layers[layer];
+  mutateAndRender();
+  const neighbor = state.architecture.domain_layer_order[Math.min(index, order.length - 2)];
+  $(neighbor ? `[data-layer-menu="${neighbor}"] summary` : "#overview-add-layer")?.focus();
+}
+
 function openDomainModal(domain = null) {
   const existingSources = domain?.source_systems ?? (domain?.source ? [domain.source] : []);
   const content = `<label class="field-label">Domain name</label><input class="field-input" name="name" required maxlength="80" placeholder="e.g. Customer" value="${esc(domain?.name ?? "")}"><label class="field-label">Source systems <span class="optional-label">one per line</span></label><textarea class="field-textarea" name="source_systems" placeholder="e.g. Salesforce&#10;Shopify">${esc(existingSources.join("\n"))}</textarea><p class="subtle-hint">Each Bronze table is assigned to exactly one of these source systems.</p><label class="field-label" for="domain-task-link-input">Task link</label><input class="field-input" id="domain-task-link-input" name="task_link" maxlength="2048" placeholder="https://your-team.atlassian.net/browse/PROJ-123" value="${esc(domain?.task_link ?? "")}"><label class="field-label">Description</label><textarea class="field-textarea" name="description" placeholder="What business area does this domain cover?">${esc(domain?.description ?? "")}</textarea>${domain ? '<div style="margin-top:16px"><button type="button" class="mini-button delete" id="delete-domain">Delete this domain</button></div>' : ""}`;
@@ -1153,15 +1259,14 @@ function openDomainModal(domain = null) {
     if (new Set(sourceSystems.map(source => source.toLowerCase())).size !== sourceSystems.length) throw new Error("Source system names must be unique.");
     if (domain) {
       const retainedSources = new Set(sourceSystems.map(source => source.toLowerCase()));
-      const removedSourcesInUse = domain.layers.bronze.tables
+      const removedSourcesInUse = (domain.layers.bronze?.tables ?? [])
         .map(table => table.source_system)
         .filter(source => source && !retainedSources.has(source.toLowerCase()));
       if (removedSourcesInUse.length) throw new Error("A source system cannot be removed while Bronze tables still use it. Reassign or remove those tables first.");
       Object.assign(domain, { name, source: sourceSystems.join(", "), source_systems: sourceSystems, task_link: taskLink ?? "", description: form.get("description").trim() });
     }
     else {
-      const emptyLayer = () => ({ tables: [], relationships: [] });
-      const fresh = { id: makeId(), name, source: sourceSystems.join(", "), source_systems: sourceSystems, task_link: taskLink ?? "", description: form.get("description").trim(), layers: { bronze: emptyLayer(), silver_standardized: emptyLayer(), silver_integrated: emptyLayer(), gold: emptyLayer() } };
+      const fresh = { id: makeId(), name, source: sourceSystems.join(", "), source_systems: sourceSystems, task_link: taskLink ?? "", description: form.get("description").trim(), layers: Object.fromEntries(architectureLayers().map(layer => [layer, emptyLayer()])) };
       state.architecture.domains.push(fresh); state.domainId = fresh.id; state.dataProductId = null; state.layer = "bronze"; state.selectedTableId = null;
     }
     mutateAndRender();
@@ -1171,7 +1276,7 @@ function openDomainModal(domain = null) {
       alert("This domain feeds one or more data products. Remove it from those products before deleting the domain.");
       return;
     }
-    const referencedTables = layerOrder.flatMap(layer => domain.layers[layer].tables.filter(table => lineageDependents({ domain_id: domain.id, layer, table_id: table.id }).length));
+    const referencedTables = architectureLayers().flatMap(layer => domain.layers[layer].tables.filter(table => lineageDependents({ domain_id: domain.id, layer, table_id: table.id }).length));
     if (referencedTables.length) {
       alert("This domain contains tables referenced by column lineage. Remove those source references before deleting the domain.");
       return;
@@ -1239,15 +1344,15 @@ function openDataProductModal(product = null) {
 
 function openCopyLayerModal() {
   if (state.layer === "gold") return;
-  const currentIndex = domainLayerOrder.indexOf(state.layer);
+  const currentIndex = domainLayers().indexOf(state.layer);
   const targetLayer = state.layer === "bronze"
-    ? domainLayerOrder[Math.min(currentIndex + 1, domainLayerOrder.length - 1)]
+    ? domainLayers()[Math.min(currentIndex + 1, domainLayers().length - 1)]
     : state.layer;
   const domainOptions = state.architecture.domains.map(domain => (
     `<option value="${esc(domain.id)}">${esc(domain.name)}</option>`
   )).join("");
-  const layerOptions = domainLayerOrder.map(layer => (
-    `<option value="${layer}">${esc(layerLabels[layer])}</option>`
+  const layerOptions = domainLayers().map(layer => (
+    `<option value="${layer}">${esc(layerLabel(layer))}</option>`
   )).join("");
   const content = `<p class="copy-layer-intro">Copy every table, column, relationship, and table position from one layer into another. Column metadata, including keys, descriptions, lineage, and transformations, is copied too.</p><div class="form-row"><div><label class="field-label" for="copy-source-domain">Copy from domain</label><select class="field-select" id="copy-source-domain" name="source_domain" required>${domainOptions}</select></div><div><label class="field-label" for="copy-source-layer">Source layer</label><select class="field-select" id="copy-source-layer" name="source_layer" required>${layerOptions}</select></div></div><div class="form-row"><div><label class="field-label" for="copy-target-domain">Destination domain</label><select class="field-select" id="copy-target-domain" name="target_domain" required>${domainOptions}</select></div><div><label class="field-label" for="copy-target-layer">Destination layer</label><select class="field-select" id="copy-target-layer" name="target_layer" required>${layerOptions}</select></div></div><div class="copy-layer-warning" id="copy-layer-warning" role="alert"></div>`;
   showModal("Copy tables to another layer", content, async form => {
@@ -1285,12 +1390,12 @@ function openCopyLayerModal() {
       table.id,
       new Set(table.columns.map(column => column.id))
     ]));
-    const targetLayerIndex = layerOrder.indexOf(targetLayerName);
+    const targetLayerIndex = architectureLayers().indexOf(targetLayerName);
     for (const table of copiedLayer.tables) {
       for (const column of table.columns) {
         const sourceTables = column.source_tables ?? [];
         for (const reference of sourceTables) {
-          if (!layerOrder.includes(reference.layer) || layerOrder.indexOf(reference.layer) > targetLayerIndex) {
+          if (!architectureLayers().includes(reference.layer) || architectureLayers().indexOf(reference.layer) > targetLayerIndex) {
             throw new Error("The copied column lineage points to a later layer. Choose a destination that is the same or later than its source references.");
           }
           if (reference.domain_id === targetDomainId && reference.layer === targetLayerName
@@ -1317,7 +1422,7 @@ function openCopyLayerModal() {
             ? copiedTablesById.get(reference.table_id)
             : modelContainer(reference.domain_id)
               ?.layers[reference.layer]?.tables.find(candidate => candidate.id === reference.table_id);
-          if (!layerOrder.includes(reference.layer) || layerOrder.indexOf(reference.layer) > targetLayerIndex
+          if (!architectureLayers().includes(reference.layer) || architectureLayers().indexOf(reference.layer) > targetLayerIndex
               || !referencedTable?.columns.some(candidate => candidate.id === reference.column_id)) {
             throw new Error("The copied column lineage points to a column that will not exist in the destination architecture.");
           }
@@ -1326,7 +1431,7 @@ function openCopyLayerModal() {
     }
     const brokenReferences = [];
     for (const domain of modelContainers()) {
-      for (const layer of layerOrder) {
+      for (const layer of architectureLayers()) {
         if (domain.id === targetDomainId && layer === targetLayerName) continue;
         for (const table of domain.layers[layer]?.tables ?? []) {
           for (const column of table.columns) {
@@ -1366,7 +1471,7 @@ function openCopyLayerModal() {
   const targetLayerSelect = $("#copy-target-layer", root);
   const warning = $("#copy-layer-warning", root);
   sourceDomainSelect.value = state.domainId;
-  sourceLayerSelect.value = "bronze";
+  sourceLayerSelect.value = domainLayers().includes("bronze") ? "bronze" : state.layer;
   targetDomainSelect.value = state.domainId;
   targetLayerSelect.value = targetLayer;
   const updateWarning = () => {
@@ -1374,7 +1479,7 @@ function openCopyLayerModal() {
     const layer = target?.layers[targetLayerSelect.value];
     const tableCount = layer?.tables.length ?? 0;
     const relationshipCount = layer?.relationships.length ?? 0;
-    warning.innerHTML = `<strong>This will replace everything in ${esc(target?.name ?? "the destination")} / ${esc(layerLabels[targetLayerSelect.value])}.</strong><span>The destination currently has ${tableCount} table${tableCount === 1 ? "" : "s"} and ${relationshipCount} relationship${relationshipCount === 1 ? "" : "s"}. All will be removed and replaced with the source layer's contents.</span>`;
+    warning.innerHTML = `<strong>This will replace everything in ${esc(target?.name ?? "the destination")} / ${esc(layerLabel(targetLayerSelect.value))}.</strong><span>The destination currently has ${tableCount} table${tableCount === 1 ? "" : "s"} and ${relationshipCount} relationship${relationshipCount === 1 ? "" : "s"}. All will be removed and replaced with the source layer's contents.</span>`;
   };
   [targetDomainSelect, targetLayerSelect].forEach(select => select.addEventListener("change", updateWarning));
   updateWarning();
@@ -1439,7 +1544,7 @@ function openTableModal(table = null) {
     ? `<label class="field-label" for="table-source-system">Source system</label><select class="field-select" id="table-source-system" name="source_system" required><option value="">Select one source system</option>${sourceSystems.map(source => `<option value="${esc(source)}" ${source === activeTable?.source_system ? "selected" : ""}>${esc(source)}</option>`).join("")}</select>${sourceSystems.length ? "" : '<p class="form-error">Add a source system to this domain before creating Bronze tables.</p>'}`
     : "";
   const content = `${sourceSystemField}<label class="field-label">Table name</label><input class="field-input" name="name" required maxlength="100" placeholder="e.g. customer" value="${esc(activeTable?.name ?? "")}"><label class="field-label">Description</label><textarea class="field-textarea" name="description" placeholder="Describe this table">${esc(activeTable?.description ?? "")}</textarea><div class="field-label">Columns</div><div id="column-editor">${columns.map(column => columnRow(column, state.layer, activeTable?.id)).join("")}</div><div class="table-editor-actions"><button type="button" class="mini-button" id="add-column">＋ Add column</button><button type="button" class="mini-button" id="edit-upstream-sources">Edit upstream sources</button></div>`;
-  showModal(activeTable ? "Edit table" : "Add table to " + layerLabels[state.layer], content, form => saveTableForm(form, activeTable));
+  showModal(activeTable ? "Edit table" : "Add table to " + layerLabel(state.layer), content, form => saveTableForm(form, activeTable));
   const editor = $("#column-editor");
   $("#add-column").addEventListener("click", () => editor.insertAdjacentHTML("beforeend", columnRow({ name: "", type: "TEXT" }, state.layer, activeTable?.id)));
   editor.addEventListener("click", event => { if (event.target.matches(".column-remove")) event.target.closest(".column-editor-row").remove(); });
@@ -1733,7 +1838,7 @@ function drawioDiagramXml(domain, layerName) {
     const label = [relation.cardinality, columnMapping].filter(Boolean).join(" · ");
     return `<mxCell id="edge-${index + 1}" value="${drawioXmlEscape(esc(label))}" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeColor=#B9A38E;fontSize=11;" edge="1" parent="1" source="${sourceId}" target="${targetId}"><mxGeometry relative="1" as="geometry"/></mxCell>`;
   }).join("");
-  const diagramName = `${domain.name} - ${layerLabels[layerName]}`;
+  const diagramName = `${domain.name} - ${layerLabel(layerName)}`;
   const diagramId = `erd-${makeId()}`;
   const model = `<mxGraphModel dx="${pageWidth}" dy="${pageHeight}" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${pageWidth}" pageHeight="${pageHeight}" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/>${vertices}${edges}</root></mxGraphModel>`;
   return `<?xml version="1.0" encoding="UTF-8"?><mxfile host="app.diagrams.net" modified="${new Date().toISOString()}" agent="Medallion Studio" version="24.7.17" type="device"><diagram id="${drawioXmlEscape(diagramId)}" name="${drawioXmlEscape(diagramName)}">${model}</diagram></mxfile>`;
@@ -1816,11 +1921,13 @@ function parseCsvBoolean(value, field, row, defaultValue = false) {
 
 function normalizeCsvLayer(value, row) {
   const normalized = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
-  if (normalized === "bronze" || normalized === "gold") return normalized;
-  if (["silver_standardized", "silverstandardized"].includes(normalized)) return "silver_standardized";
-  if (["silver_integrated", "silverintegrated"].includes(normalized)) return "silver_integrated";
+  if (architectureLayers().includes(value.trim().toLowerCase())) return value.trim().toLowerCase();
+  const namedLayer = architectureLayers().find(layer => layerLabel(layer).toLowerCase() === value.trim().toLowerCase());
+  if (namedLayer) return namedLayer;
+  if (domainLayers().includes("silver_standardized") && ["silver_standardized", "silverstandardized"].includes(normalized)) return "silver_standardized";
+  if (domainLayers().includes("silver_integrated") && ["silver_integrated", "silverintegrated"].includes(normalized)) return "silver_integrated";
   if (normalized === "silver") throw new Error(`Row ${row}: use "silver_standardized" or "silver_integrated" for the Silver layer.`);
-  throw new Error(`Row ${row}: layer must be Bronze, Silver standardized, Silver integrated, or Gold.`);
+  throw new Error(`Row ${row}: use an existing layer name or layer ID.`);
 }
 
 function csvReferenceParts(value, expectedParts, fieldName, row) {
@@ -1852,10 +1959,10 @@ function resolveCsvSourceTable(parts, candidates, targetLayer, targetTable, row,
       ));
     }
   }
-  if (!matches.length) throw new Error(`Row ${row}: ${fieldName} refers to a missing domain or data product table "${containerName} / ${layerLabels[layer]} / ${tableName}".`);
-  if (matches.length > 1) throw new Error(`Row ${row}: ${fieldName} is ambiguous for "${containerName} / ${layerLabels[layer]} / ${tableName}". Use the data product name.`);
+  if (!matches.length) throw new Error(`Row ${row}: ${fieldName} refers to a missing domain or data product table "${containerName} / ${layerLabel(layer)} / ${tableName}".`);
+  if (matches.length > 1) throw new Error(`Row ${row}: ${fieldName} is ambiguous for "${containerName} / ${layerLabel(layer)} / ${tableName}". Use the data product name.`);
   const entry = matches[0];
-  if (layerOrder.indexOf(layer) > layerOrder.indexOf(targetLayer)) {
+  if (architectureLayers().indexOf(layer) > architectureLayers().indexOf(targetLayer)) {
     throw new Error(`Row ${row}: ${fieldName} must refer to the current or a preceding layer.`);
   }
   if (entry.domain.id === targetTable.domain.id && entry.layer === targetTable.layer && entry.table.id === targetTable.table.id) {
@@ -1936,9 +2043,9 @@ function prepareCsvImport(text) {
   }
   for (const table of grouped.values()) {
     const duplicate = table.domain.layers[table.layerName].tables.some(existing => existing.name.trim().toLowerCase() === table.name.toLowerCase());
-    if (duplicate) errors.push(`Row ${table.firstRow}: table "${table.name}" already exists in ${table.domain.name} / ${layerLabels[table.layerName]}.`);
+    if (duplicate) errors.push(`Row ${table.firstRow}: table "${table.name}" already exists in ${table.domain.name} / ${layerLabel(table.layerName)}.`);
   }
-  const candidates = modelContainers().flatMap(domain => layerOrder.flatMap(layer => (
+  const candidates = modelContainers().flatMap(domain => architectureLayers().flatMap(layer => (
     (domain.layers[layer]?.tables ?? []).map(table => ({ domain, layer, table }))
   )));
   for (const table of grouped.values()) candidates.push({ domain: table.domain, layer: table.layerName, table });
@@ -1971,7 +2078,7 @@ function prepareCsvImport(text) {
 }
 
 function openCsvImportModal() {
-  const content = `<p class="csv-intro">Upload one CSV containing table columns. Bronze and Silver rows specify a domain; Gold rows specify a data product. Rows with the same model, layer, and table name are grouped into one table.</p><div class="csv-template-row"><span>Need the column headers?</span><button type="button" class="mini-button" id="download-csv-template">Download CSV template</button></div><label class="field-label" for="csv-file">CSV file</label><input class="field-input csv-file-input" id="csv-file" name="csvFile" type="file" accept=".csv,text/csv" required><div class="csv-format"><strong>Headers (CDE, source, and transformation fields are optional)</strong><code>${csvHeaders.join(", ")}</code><span>Use domain for Bronze and Silver rows; use data_product for Gold rows. Layer values: bronze, silver_standardized, silver_integrated, gold. Boolean values: true/false, yes/no, or 1/0. Blank is_nullable defaults to true; blank key and is_cde flags default to false. Bronze rows require source_system to match one of the selected domain's source systems.</span><span>Separate multiple source references with semicolons. Use model / layer / table for source_tables and model / layer / table / column for source_columns, where model is a domain or data product name. Every source column must also list its table in source_tables.</span><span>transformation_applied is a descriptive note; transformation_sql is the raw SQL expression, shown on demand in the ERD inspector. SQL is stored for reference and is not executed by the app.</span><span>Table names must be new within the selected domain or data product and layer. The import is all-or-nothing.</span></div>`;
+  const content = `<p class="csv-intro">Upload one CSV containing table columns. Specify the domain for domain layers or the data product for the output layer. Rows with the same model, layer, and table name are grouped into one table.</p><div class="csv-template-row"><span>Need the column headers?</span><button type="button" class="mini-button" id="download-csv-template">Download CSV template</button></div><label class="field-label" for="csv-file">CSV file</label><input class="field-input csv-file-input" id="csv-file" name="csvFile" type="file" accept=".csv,text/csv" required><div class="csv-format"><strong>Headers (CDE, source, and transformation fields are optional)</strong><code>${csvHeaders.join(", ")}</code><span>Use domain for domain layers and data_product for the output layer. Use the layer name shown on the map or its stable ID. Boolean values: true/false, yes/no, or 1/0. Blank is_nullable defaults to true; blank key and is_cde flags default to false. Bronze rows require source_system to match one of the selected domain's source systems.</span><span>Separate multiple source references with semicolons. Use model / layer / table for source_tables and model / layer / table / column for source_columns, where model is a domain or data product name. Every source column must also list its table in source_tables.</span><span>transformation_applied is a descriptive note; transformation_sql is the raw SQL expression, shown on demand in the ERD inspector. SQL is stored for reference and is not executed by the app.</span><span>Table names must be new within the selected domain or data product and layer. The import is all-or-nothing.</span></div>`;
   showModal("Import tables from CSV", content, async form => {
     const file = form.get("csvFile");
     if (!(file instanceof File) || !file.size) throw new Error("Choose a CSV file to import.");
@@ -2077,8 +2184,7 @@ function renderRelationshipManagerList(root) {
 }
 
 function openRelationshipManager() {
-  const layerLabel = layerLabels[state.layer];
-  const content = `<p class="relationship-manager-intro">Relationships in ${esc(currentModelContainer()?.name ?? "this model")} / ${esc(layerLabel)}. Removing a relationship keeps both tables and columns.</p><div class="relationship-manager-list"></div>`;
+  const content = `<p class="relationship-manager-intro">Relationships in ${esc(currentModelContainer()?.name ?? "this model")} / ${esc(layerLabel(state.layer))}. Removing a relationship keeps both tables and columns.</p><div class="relationship-manager-list"></div>`;
   showModal("Manage relationships", content, () => {}, "Done");
   const root = $("#modal-root");
   renderRelationshipManagerList(root);
@@ -2250,8 +2356,170 @@ function openRelationshipModal() {
   });
 }
 
+function openSearchDestination(result) {
+  const target = result.target;
+  if (!state.architecture) throw new Error("The current architecture has not loaded.");
+  const selector = (attribute, value) => `[${attribute}="${CSS.escape(String(value))}"]`;
+  const reveal = element => {
+    if (!element) return;
+    element.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (!element.matches("button, summary, [tabindex]")) element.tabIndex = -1;
+    element.focus({ preventScroll: true });
+    element.classList.add("search-destination");
+    setTimeout(() => element.classList.remove("search-destination"), 2500);
+  };
+  if (result.kind === "Layer") {
+    if (!architectureLayers().includes(target.layer)) throw new Error("This layer is no longer available.");
+    setView("overview");
+    requestAnimationFrame(() => reveal($(selector("data-layer-menu", target.layer))?.parentElement));
+    return;
+  }
+  const container = modelContainer(target.container);
+  const layer = target.layer ?? (target.product ? "gold" : domainLayers()[0]);
+  if (!container || (target.layer && !container.layers[layer])) throw new Error("This model is no longer available.");
+  if (!layer) {
+    setView("overview");
+    requestAnimationFrame(() => reveal($(selector("data-domain-row", container.id))));
+    return;
+  }
+  const table = container.layers[layer]?.tables.find(item => item.id === target.table);
+  if ((target.table && !table) || (target.column && !table.columns.some(column => column.id === target.column))
+      || (target.relationship && !container.layers[layer].relationships.some(item => item.id === target.relationship))) {
+    throw new Error("This record is no longer available.");
+  }
+  state.layer = layer;
+  state.domainId = target.product ? container.domain_ids[0] : container.id;
+  state.dataProductId = target.product ? container.id : null;
+  state.selectedTableId = table?.id ?? null;
+  state.expandedTableId = target.column ? table.id : null;
+  state.silverFlow = false;
+  setView("designer");
+  render();
+  requestAnimationFrame(() => {
+    if (target.relationship) {
+      openRelationshipManager();
+      reveal($(selector("data-relationship-id", target.relationship), $("#modal-root"))?.closest(".relationship-manager-item"));
+    } else if (table) {
+      const card = $(selector("data-id", table.id), $("#diagram-content"));
+      reveal(target.column && card ? $(selector("data-column-id", target.column), card) : card);
+      if (target.column) {
+        const inspectorField = $(selector("data-column-id", target.column), $("#inspector"))?.closest(".inspector-field");
+        if (result.snippets.some(item => item.field === "transformation_sql")) {
+          if (inspectorField) $(".show-column-sql", inspectorField)?.click();
+        }
+        inspectorField?.scrollIntoView({ block: "nearest" });
+      }
+    } else {
+      reveal($("#domain-title"));
+    }
+  });
+}
+
+function initializeArchitectureSearch() {
+  const dialog = $("#architecture-search");
+  const form = $("form", dialog);
+  const input = $("#architecture-search-query");
+  const status = $(".search-status", dialog);
+  const list = $(".search-results", dialog);
+  const pager = $(".search-pager", dialog);
+  let request;
+  let timer;
+  let offset = 0;
+
+  const formatField = name => name.replaceAll("_", " ");
+  async function search() {
+    clearTimeout(timer);
+    request?.abort();
+    list.replaceChildren();
+    pager.hidden = true;
+    const query = input.value.trim();
+    if (!query) {
+      status.textContent = "Enter a word or phrase to search.";
+      return;
+    }
+    const controller = new AbortController();
+    request = controller;
+    status.textContent = "Searching…";
+    try {
+      await state.saveQueue;
+      if (controller.signal.aborted) return;
+      if (state.lastSaveError) throw new Error("Search is unavailable until the current architecture changes are saved.");
+      const params = new URLSearchParams({ q: query, scope: "current", offset });
+      const response = await fetch(`/api/search?${params}`, { signal: controller.signal });
+      if (!response.ok) {
+        const details = await response.json().catch(() => null);
+        if (response.status === 404) throw new Error("The running server does not have the search endpoint. Restart the application server and reload this page.");
+        throw new Error(details?.error ?? `Search failed (HTTP ${response.status}). Try again.`);
+      }
+      const { results, total } = await response.json();
+      if (controller.signal.aborted) return;
+      status.textContent = total ? `Showing ${offset + 1}–${offset + results.length} of ${total} results` : "No matches found.";
+      pager.hidden = total <= 25;
+      $(".search-previous", pager).disabled = offset === 0;
+      $(".search-next", pager).disabled = offset + results.length >= total;
+      for (const result of results) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "search-result";
+        const context = [result.kind, result.context].filter(Boolean).join(" / ");
+        button.innerHTML = `<strong>${esc(result.title)}</strong><small>${esc(context)}</small>${result.snippets.map(item => `<span><b>${esc(formatField(item.field))}</b> ${esc(item.value)}</span>`).join("")}`;
+        button.addEventListener("click", () => {
+          try {
+            openSearchDestination(result);
+            dialog.close();
+          } catch (error) {
+            status.textContent = error.message;
+          }
+        });
+        list.append(button);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) status.textContent = error.message;
+    }
+  }
+
+  $("#show-search").addEventListener("click", () => {
+    dialog.showModal();
+    offset = 0;
+    search();
+    input.focus();
+    input.select();
+  });
+  $(".modal-close", dialog).addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    clearTimeout(timer);
+    request?.abort();
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    offset = 0;
+    search();
+  });
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    request?.abort();
+    list.replaceChildren();
+    pager.hidden = true;
+    status.textContent = "Searching…";
+    offset = 0;
+    timer = setTimeout(search, 250);
+  });
+  $(".search-previous", pager).addEventListener("click", () => {
+    offset = Math.max(0, offset - 25);
+    search();
+  });
+  $(".search-next", pager).addEventListener("click", () => {
+    offset += 25;
+    search();
+  });
+}
+
 $("#add-domain").addEventListener("click", () => openDomainModal());
 $("#import-csv").addEventListener("click", openCsvImportModal);
+$("#overview-add-layer").addEventListener("click", () => { if (state.architecture) openLayerNameModal(); });
 $("#overview-add-domain").addEventListener("click", () => openDomainModal());
 $("#overview-add-product").addEventListener("click", () => openDataProductModal());
 $("#show-overview").addEventListener("click", () => setView("overview"));
@@ -2317,6 +2585,26 @@ $("#domain-list").addEventListener("click", event => {
   state.domainId = button.dataset.domain; state.dataProductId = null; state.selectedTableId = null; setView("designer"); render();
 });
 $("#architecture-grid").addEventListener("click", event => {
+  if (event.target.closest("#empty-overview-add-domain")) {
+    openDomainModal();
+    return;
+  }
+  const move = event.target.closest("[data-move-layer]");
+  if (move) {
+    moveDomainLayer(move.dataset.moveLayer, Number(move.dataset.direction));
+    return;
+  }
+  const remove = event.target.closest("[data-remove-layer]");
+  if (remove) {
+    removeDomainLayer(remove.dataset.removeLayer);
+    return;
+  }
+  const rename = event.target.closest("[data-rename-layer]");
+  if (rename) {
+    rename.closest(".overview-layer-menu").open = false;
+    openLayerNameModal(rename.dataset.renameLayer);
+    return;
+  }
   const productOpen = event.target.closest("[data-product-open]");
   if (productOpen) {
     const product = state.architecture.data_products.find(item => item.id === productOpen.dataset.productOpen);
@@ -2343,6 +2631,18 @@ $("#architecture-grid").addEventListener("click", event => {
   state.selectedTableId = null;
   setView("designer");
   render();
+});
+document.addEventListener("click", event => {
+  const menu = $(".overview-layer-menu[open]");
+  if (menu && !event.target.closest(".overview-layer-menu")) menu.open = false;
+});
+$("#architecture-grid").addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  const menu = $(".overview-layer-menu[open]");
+  if (menu) {
+    menu.open = false;
+    $("summary", menu).focus();
+  }
 });
 $("#gold-subtabs").addEventListener("click", event => {
   if (event.target.closest("[data-add-data-product]")) {
@@ -2391,4 +2691,5 @@ window.addEventListener("resize", renderSilverFlowLinks);
 $("#silver-flow-standardized").addEventListener("scroll", renderSilverFlowLinks, { passive: true });
 $("#silver-flow-integrated").addEventListener("scroll", renderSilverFlowLinks, { passive: true });
 
+initializeArchitectureSearch();
 initialize();
