@@ -613,7 +613,6 @@ function renderArchitectureOverview() {
       return `<button type="button" class="overview-layer ${layer}" data-domain="${esc(domain.id)}" data-layer="${layer}" data-status="${status}" aria-label="Open ${esc(name)} ERD. Status ${layerStatuses[status]}">
         <span class="overview-layer-meta"><strong>${tables.length} table${tables.length === 1 ? "" : "s"}</strong><span>${model.relationships.length} rel.</span></span>
         <span class="overview-table-list">${names}${more}${empty}</span>
-        <span class="overview-open-label">Open ERD <span aria-hidden="true">↗</span></span>
       </button>`;
     };
     return `<div class="overview-row" data-domain-row="${esc(domain.id)}">${domainCell}${sourceCell}${domainLayers().map(layer => `<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell(layer)}`).join("")}</div>`;
