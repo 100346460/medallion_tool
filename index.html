@@ -44,6 +44,7 @@
               <button class="button button-outline" id="show-overview" aria-pressed="true" hidden>Architecture map</button>
               <button class="button button-outline" id="show-designer" aria-pressed="false">ERD designer</button>
             </div>
+            <button type="button" class="button button-outline" id="show-compare">Compare versions</button>
             <button class="button button-outline version-history-button" id="show-versions">Versions <span id="version-count">0</span></button>
             <button class="button button-outline" id="export-sttm">Export STTM</button>
             <button class="button button-primary" id="create-version">＋ Create version</button>
@@ -63,6 +64,7 @@
             <div class="heading-actions">
               <button class="button button-quiet" id="edit-domain">Edit domain</button>
               <button class="button button-quiet" id="edit-data-product" hidden>Edit data product</button>
+              <button class="button button-quiet" id="edit-use-case" hidden>Edit use case</button>
               <button class="button button-primary" id="add-table"><span>＋</span> Add table</button>
             </div>
           </section>
@@ -72,6 +74,7 @@
               <div class="layer-tabs" id="layer-tabs"></div>
               <div class="silver-subtabs" id="silver-subtabs" hidden aria-label="Silver sublayers"></div>
               <div class="gold-subtabs" id="gold-subtabs" hidden aria-label="Gold data products"></div>
+              <div class="gold-subtabs" id="use-case-subtabs" hidden aria-label="Use cases"></div>
             </div>
             <div class="layer-description" id="layer-description">Raw, unrefined data as ingested from source systems.</div>
           </section>
@@ -160,11 +163,16 @@
             <div class="heading-actions">
               <button class="button button-outline" id="overview-add-layer">＋ Add layer</button>
               <button class="button button-quiet" id="overview-add-domain">＋ Add domain</button>
-              <button class="button button-primary" id="overview-add-product">＋ Add data product</button>
+              <button class="button button-outline" id="overview-add-product">＋ Add data product</button>
+              <button class="button button-primary" id="overview-add-use-case">＋ Add use case</button>
             </div>
           </div>
           <div class="architecture-summary" id="architecture-summary"></div>
-          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Select a layer card to open its ERD. Arrows link contributing domains to their data products.</div>
+          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Select a data product or use case to focus on its upstream sources. Select it again to clear focus.</div>
+          <div class="map-domain-focus" id="map-domain-focus" hidden>
+            <span id="map-domain-focus-status" role="status"></span>
+            <button type="button" class="mini-button" id="overview-show-all-domains">Show all domains</button>
+          </div>
           <div class="architecture-grid-scroll" id="architecture-grid-scroll">
             <div class="architecture-grid" id="architecture-grid"><div class="overview-empty" id="architecture-load-status" role="status">Loading architecture…</div></div>
           </div>
@@ -192,7 +200,37 @@
         </div>
       </section>
     </dialog>
+    <dialog id="version-comparison" class="modal comparison-dialog" aria-labelledby="comparison-title">
+      <section>
+        <header class="modal-head">
+          <h2 id="comparison-title">Compare versions</h2>
+          <button type="button" class="modal-close" aria-label="Close comparison">×</button>
+        </header>
+        <div class="modal-body">
+          <div class="comparison-pickers">
+            <div>
+              <label class="field-label" for="compare-left-version">Reference version</label>
+              <select class="field-select" id="compare-left-version"></select>
+            </div>
+            <div>
+              <label class="field-label" for="compare-right-version">Comparison version</label>
+              <select class="field-select" id="compare-right-version"></select>
+            </div>
+          </div>
+          <section id="comparison-table-picker" hidden>
+            <button type="button" class="button button-outline" id="comparison-back">← Back to version briefing</button>
+            <div class="comparison-columns">
+              <div><label class="field-label" for="compare-left-table">Reference table</label><select class="field-select" id="compare-left-table"></select></div>
+              <div><label class="field-label" for="compare-right-table">Comparison table</label><select class="field-select" id="compare-right-table"></select></div>
+            </div>
+          </section>
+          <p id="comparison-status" role="status" class="comparison-note"></p>
+          <div id="comparison-content"></div>
+        </div>
+      </section>
+    </dialog>
     <div id="modal-root"></div>
     <script src="/app.js"></script>
+    <script src="/compare.js"></script>
   </body>
 </html>

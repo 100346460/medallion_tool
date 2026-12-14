@@ -141,25 +141,29 @@ DEFAULT_LAYER_NAMES = {
     "silver_standardized": "Silver standardized",
     "silver_integrated": "Silver integrated",
     "gold": "Gold",
+    "use_case": "Use cases",
 }
 
 
 def ordered_layers(document):
     custom_layers = [layer for layer in document.get("layer_names", {}) if layer not in DEFAULT_LAYER_NAMES]
     domain_order = document.get("domain_layer_order", ["bronze", "silver_standardized", "silver_integrated", *custom_layers])
-    return [*domain_order, "gold"]
+    return [*domain_order, "gold", "use_case"]
 
 
 def build_sttm_workbook(document):
     workbook = Workbook()
     layer_labels = {**DEFAULT_LAYER_NAMES, **document.get("layer_names", {})}
     layer_order = ordered_layers(document)
+    has_use_cases = bool(document.get("use_cases"))
+    if not has_use_cases:
+        layer_order.remove("use_case")
     headers = [
         "domain", "data_product", "layer", "source_system", "table_name", "table_description", "column_name", "data_type",
         "column_description", "is_primary_key", "is_foreign_key", "is_cde", "is_nullable",
         "source_tables", "source_columns", "transformation_applied", "transformation_sql",
     ]
-    containers = [*document["domains"], *document.get("data_products", [])]
+    containers = [*document["domains"], *document.get("data_products", []), *document.get("use_cases", [])]
     containers_by_id = {container["id"]: container for container in containers}
     tables_by_reference = {}
     for container in containers:
@@ -187,6 +191,11 @@ def build_sttm_workbook(document):
 
     product_ids = {product["id"] for product in document.get("data_products", [])}
     widths = [22, 30, 24, 24, 26, 38, 26, 18, 38, 16, 16, 15, 15, 60, 60, 42, 60]
+    use_case_ids = {case["id"] for case in document.get("use_cases", [])}
+    output_ids = product_ids | use_case_ids
+    if has_use_cases:
+        headers.append("use_case")
+        widths.append(30)
     workbook.remove(workbook.active)
     sheet_names = set()
     for layer in layer_order:
@@ -213,7 +222,7 @@ def build_sttm_workbook(document):
             for table in domain.get("layers", {}).get(layer, {}).get("tables", []):
                 for column in table["columns"]:
                     values = [
-                        "" if domain["id"] in product_ids else domain["name"],
+                        "" if domain["id"] in output_ids else domain["name"],
                         domain["name"] if domain["id"] in product_ids else "",
                         layer,
                         table.get("source_system", "") if layer == "bronze" else "",
@@ -237,6 +246,8 @@ def build_sttm_workbook(document):
                         column.get("transformation_applied", ""),
                         column.get("transformation_sql", ""),
                     ]
+                    if has_use_cases:
+                        values.append(domain["name"] if domain["id"] in use_case_ids else "")
                     sheet.append(["" if value is None else value for value in values])
 
         sheet.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{sheet.max_row}"
@@ -266,14 +277,18 @@ def architecture_search_records(document):
     for layer in ordered_layers(document):
         yield "Layer", labels[layer], "", {"layer": layer}, {"name": labels[layer], "id": layer}
     domains = {domain["id"]: domain["name"] for domain in document["domains"]}
-    containers = [*document["domains"], *document.get("data_products", [])]
+    products = {product["id"]: product["name"] for product in document.get("data_products", [])}
+    containers = [*document["domains"], *document.get("data_products", []), *document.get("use_cases", [])]
     for container in containers:
         name = container["name"]
-        kind = "Data product" if "domain_ids" in container else "Domain"
+        kind = "Use case" if "product_ids" in container else "Data product" if "domain_ids" in container else "Domain"
         target = {"container": container["id"], "product": kind == "Data product"}
         fields = search_fields(container, ("layers",))
         if target["product"]:
             fields["source_domains"] = ", ".join(domains.get(key, key) for key in container["domain_ids"])
+        if kind == "Use case":
+            target["layer"] = "use_case"
+            fields["source_products"] = ", ".join(products.get(key, key) for key in container["product_ids"])
         yield kind, name, "", target, fields
         for layer, model in container["layers"].items():
             layer_target = {**target, "layer": layer}
@@ -407,6 +422,25 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as error:
                 self.send_json(500, {"error": str(error)})
             return
+        snapshot = re.fullmatch(r"/api/versions/([a-fA-F0-9]+)", path)
+        if snapshot:
+            try:
+                connection, placeholder, _ = connect()
+                try:
+                    row = connection.execute(
+                        "SELECT document FROM architecture_versions WHERE id = " + placeholder,
+                        (snapshot.group(1),),
+                    ).fetchone()
+                finally:
+                    connection.close()
+                if row is None:
+                    self.send_json(404, {"error": "Saved version not found."})
+                    return
+                self.send_json(200, normalize_document(json.loads(row[0])))
+            except Exception as error:
+                self.log_error("Could not read saved version: %s", error)
+                self.send_json(500, {"error": "Could not read the saved version."})
+            return
         if path == "/api/versions":
             try:
                 connection, _, _ = connect()
@@ -421,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
                 for version_id, name, description, document_json, created_at in rows:
                     document = json.loads(document_json)
                     document = normalize_document(document)
-                    containers = [*document["domains"], *document.get("data_products", [])]
+                    containers = [*document["domains"], *document.get("data_products", []), *document.get("use_cases", [])]
                     tables = [
                         table
                         for container in containers
@@ -441,6 +475,7 @@ class Handler(BaseHTTPRequestHandler):
                         "created_at": created_at,
                         "domain_count": len(document["domains"]),
                         "data_product_count": len(document.get("data_products", [])),
+                        "use_case_count": len(document.get("use_cases", [])),
                         "table_count": len(tables),
                         "relationship_count": len(relationships),
                     })
@@ -626,9 +661,12 @@ def normalize_document(document):
     data_products = document.setdefault("data_products", [])
     if not isinstance(data_products, list):
         return document
+    use_cases = document.setdefault("use_cases", [])
+    if not isinstance(use_cases, list):
+        return document
     used_ids = {
         container["id"]
-        for container in [*document["domains"], *data_products]
+        for container in [*document["domains"], *data_products, *use_cases]
         if isinstance(container, dict) and isinstance(container.get("id"), str)
     }
     used_product_names = {
@@ -668,7 +706,7 @@ def normalize_document(document):
         migrated_ids[domain["id"]] = product_id
 
     if migrated_ids:
-        for container in [*document["domains"], *data_products]:
+        for container in [*document["domains"], *data_products, *use_cases]:
             layers = container.get("layers") if isinstance(container, dict) else None
             if not isinstance(layers, dict):
                 continue
@@ -702,11 +740,14 @@ def validate_document(document):
     data_products = document.get("data_products", [])
     if not isinstance(data_products, list) or len(data_products) > 500:
         raise ValueError("Architecture cannot contain more than 500 data products.")
+    use_cases = document.get("use_cases", [])
+    if not isinstance(use_cases, list) or len(use_cases) > 500:
+        raise ValueError("Architecture cannot contain more than 500 use cases.")
     layer_names = document.get("layer_names", {})
     if not isinstance(layer_names, dict):
         raise ValueError("Layer names must be an object.")
     for layer_id, name in layer_names.items():
-        if layer_id not in DEFAULT_LAYER_NAMES and not re.fullmatch(
+        if (layer_id == "use_case" or layer_id not in DEFAULT_LAYER_NAMES) and not re.fullmatch(
             r"layer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", layer_id
         ):
             raise ValueError("Invalid layer ID.")
@@ -714,12 +755,12 @@ def validate_document(document):
             raise ValueError("Layer names must contain 1 to 80 characters on a single line.")
     if "domain_layer_order" in document:
         order = document["domain_layer_order"]
-        allowed = (set(DEFAULT_LAYER_NAMES) | set(layer_names)) - {"gold"}
+        allowed = (set(DEFAULT_LAYER_NAMES) | set(layer_names)) - {"gold", "use_case"}
         if (not isinstance(order, list) or any(not isinstance(layer, str) or layer not in allowed for layer in order)
                 or len(order) != len(set(order)) or set(layer_names) - {*order, "gold"}):
             raise ValueError("Domain layer order must list each active domain layer once.")
     layer_order = ordered_layers(document)
-    names = {layer: layer_names.get(layer, DEFAULT_LAYER_NAMES.get(layer)) for layer in layer_order}
+    names = {layer: layer_names.get(layer, DEFAULT_LAYER_NAMES.get(layer)) for layer in layer_order if layer != "use_case"}
     if len({name.strip().lower() for name in names.values()}) != len(names):
         raise ValueError("Layer names must be unique.")
     domain_ids = set()
@@ -774,10 +815,12 @@ def validate_document(document):
         layers = domain.get("layers")
         if not isinstance(layers, dict):
             raise ValueError("Every domain must define its layers.")
-        for layer_name in layers.keys() - set(layer_order):
+        for layer_name in layers.keys() - (set(layer_order) - {"use_case"}):
             if layer_name in DEFAULT_LAYER_NAMES or layer_name.startswith("layer-"):
                 raise ValueError("A domain contains a layer outside the active layer order.")
         for layer_name in layer_order:
+            if layer_name == "use_case":
+                continue
             layer = layers.get(layer_name)
             validate_layer(domain, layer_name, layer, set(normalized_sources))
             if layer_name == "gold" and (layer["tables"] or layer["relationships"]):
@@ -808,7 +851,33 @@ def validate_document(document):
             raise ValueError("Every data product must define a Gold layer.")
         validate_layer(product, "gold", layers["gold"])
 
-    containers = [*document["domains"], *data_products]
+    product_ids = {product["id"] for product in data_products}
+    use_case_names = set()
+    for use_case in use_cases:
+        if not isinstance(use_case, dict):
+            raise ValueError("Every use case must be an object.")
+        case_id = use_case.get("id")
+        name = use_case.get("name")
+        description = use_case.get("description", "")
+        if not isinstance(case_id, str) or not case_id or case_id in container_ids:
+            raise ValueError("Every use case must have a unique id.")
+        if not isinstance(name, str) or not name.strip() or len(name) > 80 or name.strip().casefold() in use_case_names:
+            raise ValueError("Every use case must have a unique name of up to 80 characters.")
+        if not isinstance(description, str) or len(description) > 500:
+            raise ValueError("Use case descriptions must be text of 500 characters or fewer.")
+        sources = use_case.get("product_ids")
+        if (not isinstance(sources, list) or not sources
+                or any(not isinstance(source, str) or source not in product_ids for source in sources)
+                or len(sources) != len(set(sources))):
+            raise ValueError("Every use case must select one or more distinct Gold data products.")
+        layers = use_case.get("layers")
+        if not isinstance(layers, dict) or set(layers) != {"use_case"}:
+            raise ValueError("Every use case must define a use case layer.")
+        container_ids.add(case_id)
+        use_case_names.add(name.strip().casefold())
+        validate_layer(use_case, "use_case", layers["use_case"])
+
+    containers = [*document["domains"], *data_products, *use_cases]
     for container in containers:
         for layer_name in layer_order:
             layer = container.get("layers", {}).get(layer_name)
@@ -827,6 +896,11 @@ def validate_document(document):
                             raise ValueError("Source table references need a domain, valid layer, and table id.")
                         if layer_order.index(key[1]) > layer_order.index(layer_name):
                             raise ValueError("Source tables must be in the current or a preceding layer.")
+                        if layer_name == "use_case" and not (
+                            (key[1] == "gold" and key[0] in container["product_ids"])
+                            or (key[1] == "use_case" and key[0] == container["id"])
+                        ):
+                            raise ValueError("Use case lineage must come from selected Gold products or the same use case.")
                         if key == (container["id"], layer_name, table["id"]):
                             raise ValueError("A column cannot use its own table as a source table.")
                         if key not in table_index:

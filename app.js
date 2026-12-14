@@ -8,7 +8,8 @@ const defaultLayerLabels = {
   bronze: "Bronze",
   silver_standardized: "Silver standardized",
   silver_integrated: "Silver integrated",
-  gold: "Gold"
+  gold: "Gold",
+  use_case: "Use cases"
 };
 const layerNames = () => state.architecture.layer_names ?? {};
 const layerLabel = layer => layerNames()[layer] ?? defaultLayerLabels[layer];
@@ -19,17 +20,19 @@ const groupedSilver = layers => {
   const index = layers.indexOf(silverLayers[0]);
   return index >= 0 && layers[index + 1] === silverLayers[1];
 };
-const architectureLayers = () => [...domainLayers(), "gold"];
+const architectureLayers = () => [...domainLayers(), "gold", "use_case"];
 const emptyLayer = () => ({ tables: [], relationships: [] });
 
-const state = { architecture: null, domainId: null, dataProductId: null, layer: "bronze", selectedTableId: null, expandedTableId: null, diagramZoom: 1, silverFlow: false, silverFlowSelected: null, view: "overview", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
+const state = { architecture: null, domainId: null, dataProductId: null, useCaseId: null, focusedOutputId: null, layer: "bronze", selectedTableId: null, expandedTableId: null, diagramZoom: 1, silverFlow: false, silverFlowSelected: null, view: "overview", saveQueue: Promise.resolve(), lastSaveError: null, versions: [] };
 const $ = (selector, root = document) => root.querySelector(selector);
 const makeId = () => crypto.randomUUID();
 const currentDomain = () => state.architecture.domains.find(domain => domain.id === state.domainId);
 const currentDataProduct = () => state.architecture.data_products.find(product => product.id === state.dataProductId);
-const modelContainers = () => [...state.architecture.domains, ...state.architecture.data_products];
+const useCases = () => state.architecture.use_cases ?? [];
+const currentUseCase = () => useCases().find(item => item.id === state.useCaseId);
+const modelContainers = () => [...state.architecture.domains, ...state.architecture.data_products, ...useCases()];
 const modelContainer = id => modelContainers().find(container => container.id === id);
-const currentModelContainer = () => state.layer === "gold" ? currentDataProduct() : currentDomain();
+const currentModelContainer = () => state.layer === "use_case" ? currentUseCase() : state.layer === "gold" ? currentDataProduct() : currentDomain();
 const currentModelId = () => currentModelContainer()?.id ?? state.domainId;
 const currentLayer = () => currentModelContainer()?.layers[state.layer];
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
@@ -46,10 +49,14 @@ function taskLinkUrl(value) {
   }
 }
 
+function useCaseSourceAllowed(useCase, layer, id) {
+  return Boolean(useCase && ((layer === "gold" && useCase.product_ids.includes(id)) || (layer === "use_case" && id === useCase.id)));
+}
+
 function sourceTableEntries(layerName, excludedTableId = null) {
   const maxLayer = architectureLayers().indexOf(layerName);
   return modelContainers().flatMap(domain => architectureLayers().slice(0, maxLayer + 1).flatMap(layer => (
-    (domain.layers[layer]?.tables ?? [])
+    (layerName === "use_case" && !useCaseSourceAllowed(currentUseCase(), layer, domain.id) ? [] : domain.layers[layer]?.tables ?? [])
       .filter(table => !(domain.id === currentModelId() && layer === state.layer && table.id === excludedTableId))
       .map(table => ({ domain, layer, table }))
   )));
@@ -402,23 +409,30 @@ function render() {
   } else {
     state.dataProductId = null;
   }
+  if (state.layer === "use_case") {
+    if (!currentUseCase()) state.useCaseId = useCases()[0]?.id ?? null;
+  }
   const domain = currentDomain();
   const product = currentDataProduct();
-  const context = product ?? domain;
+  const useCase = state.layer === "use_case" ? currentUseCase() : null;
+  const context = useCase ?? product ?? domain;
   const productsForDomain = domain
     ? state.architecture.data_products.filter(item => item.domain_ids.includes(domain.id))
     : [];
   renderDomains();
   renderArchitectureOverview();
-  $("#copy-layer").disabled = !domain || state.layer === "gold";
+  $("#copy-layer").disabled = !domain || !domainLayers().includes(state.layer);
   $("#export-drawio").disabled = !currentLayer();
   $("#add-table").disabled = !currentLayer();
   $("#add-relationship").disabled = !currentLayer();
   $("#manage-relationships").disabled = !currentLayer();
-  $("#edit-domain").hidden = Boolean(product);
+  $("#edit-domain").hidden = Boolean(product) || state.layer === "use_case";
+  $("#edit-use-case").hidden = !useCase;
   $("#edit-data-product").hidden = !product;
-  $("#domain-title").textContent = context?.name ?? "Create your first domain";
-  $("#domain-subtitle").textContent = product
+  $("#domain-title").textContent = state.layer === "use_case" ? useCase?.name ?? "Use cases" : context?.name ?? "Create your first domain";
+  $("#domain-subtitle").textContent = state.layer === "use_case"
+    ? useCase ? `Consumes ${useCase.product_ids.map(id => modelContainer(id)?.name).filter(Boolean).join(", ")}.${useCase.description ? ` ${useCase.description}` : ""}` : "Define how Gold data products are used."
+    : product
     ? `${layerLabel("gold")} data product · Fed by ${product.domain_ids.map(id => modelContainer(id)?.name).filter(Boolean).join(", ")}.${product.description ? ` ${product.description}` : ""}`
     : domain?.source_systems?.length
       ? `Source systems · ${domain.source_systems.join(", ")}`
@@ -430,11 +444,13 @@ function render() {
     : taskLinkText
       ? '<span class="domain-task-link-invalid" title="Edit the domain to replace this invalid link">Invalid link</span>'
       : '<span class="domain-task-link-empty">No link added</span>';
-  $("#domain-task-link").innerHTML = domain && !product
+  $("#domain-task-link").innerHTML = domain && !product && state.layer !== "use_case"
     ? `<div class="domain-task-link"><span class="domain-task-link-label">Task link</span>${taskLinkContent}<button type="button" id="domain-task-link-edit" class="domain-task-link-edit" aria-label="${taskLinkHref ? "Edit" : "Add"} task link for ${esc(domain.name)}">${taskLinkHref ? "Edit" : "Add link"}</button></div>`
     : "";
-  if (domain && !product) $("#domain-task-link-edit").addEventListener("click", () => openDomainModal(domain));
-  $("#layer-description").textContent = product
+  if (domain && !product && state.layer !== "use_case") $("#domain-task-link-edit").addEventListener("click", () => openDomainModal(domain));
+  $("#layer-description").textContent = state.layer === "use_case"
+    ? "Models that consume Gold data products."
+    : product
     ? `${layerLabel("gold")} data product · ${product.domain_ids.map(id => modelContainer(id)?.name).filter(Boolean).join(", ")}`
     : state.layer === "gold"
       ? `Business-ready ${layerLabel("gold")} outputs combine data from one or more domains.`
@@ -455,14 +471,21 @@ function render() {
     if (silverGrouped && layer === silverLayers[0]) return renderTab("silver", silverLayers.reduce((total, id) => total + tableCount(id), 0), true);
     if (silverGrouped && layer === silverLayers[1]) return "";
     return renderTab(layer, tableCount(layer));
-  }).join("") + renderTab("gold", productsForDomain.length);
+  }).join("") + renderTab("gold", productsForDomain.length) + renderTab("use_case", useCases().length);
   $("#silver-subtabs").hidden = !silverGrouped || !silverLayers.includes(state.layer);
   $("#silver-subtabs").innerHTML = silverGrouped ? silverLayers.map(layer => `<button type="button" class="silver-subtab${layer === state.layer ? " active" : ""}" data-layer="${layer}">${esc(layerLabel(layer))}<span class="layer-count">${tableCount(layer)}</span></button>`).join("") : "";
   $("#gold-subtabs").hidden = state.layer !== "gold";
   $("#gold-subtabs").innerHTML = productsForDomain.length
     ? productsForDomain.map(item => `<button class="gold-subtab${item.id === product?.id ? " active" : ""}" type="button" data-product="${esc(item.id)}">${esc(item.name)}<span class="layer-count">${item.layers.gold.tables.length}</span></button>`).join("")
     : '<span class="gold-subtabs-empty">No data products for this domain.</span><button class="gold-subtab-add" type="button" data-add-data-product>＋ Create data product</button>';
-  if (state.layer === "gold" && !product) {
+  $("#use-case-subtabs").hidden = state.layer !== "use_case";
+  $("#use-case-subtabs").innerHTML = useCases().map(item => `<button type="button" class="gold-subtab${item.id === useCase?.id ? " active" : ""}" data-use-case="${esc(item.id)}">${esc(item.name)}<span class="layer-count">${item.layers.use_case.tables.length}</span></button>`).join("")
+    + '<button type="button" class="gold-subtab-add" data-add-use-case>＋ Add use case</button>';
+  if (state.layer === "use_case" && !useCase) {
+    $("#empty-state h2").textContent = "Create a use case";
+    $("#empty-state p").textContent = "Choose the Gold data products the use case consumes.";
+    $("#empty-add-table").textContent = "＋ Create use case";
+  } else if (state.layer === "gold" && !product) {
     $("#empty-state h2").textContent = `Create a ${layerLabel("gold")} data product`;
     $("#empty-state p").textContent = `${layerLabel("gold")} tables belong to data products, which can combine multiple domains.`;
     $("#empty-add-table").textContent = "＋ Create data product";
@@ -510,15 +533,37 @@ function renderDomains() {
   }).join("");
 }
 
+function overviewScope() {
+  const allProducts = state.architecture.data_products;
+  const allUseCases = useCases();
+  const product = allProducts.find(item => item.id === state.focusedOutputId);
+  const useCase = allUseCases.find(item => item.id === state.focusedOutputId);
+  const products = useCase ? allProducts.filter(item => useCase.product_ids.includes(item.id)) : allProducts;
+  const feedingProducts = product ? [product] : products;
+  const domainIds = new Set(feedingProducts.flatMap(item => item.domain_ids));
+  const domains = product || useCase
+    ? state.architecture.domains.filter(domain => domainIds.has(domain.id))
+    : state.architecture.domains;
+  return { focused: useCase ?? product, product, useCase, domains, products, cases: useCase ? [useCase] : allUseCases };
+}
+
 function renderArchitectureOverview() {
-  const domains = state.architecture.domains;
+  const { focused, useCase, domains, products, cases } = overviewScope();
+  $("#map-domain-focus").hidden = !focused;
+  $("#map-domain-focus-status").textContent = focused
+    ? useCase
+      ? `${products.length} Gold data product${products.length === 1 ? "" : "s"} and ${domains.length} upstream domain${domains.length === 1 ? "" : "s"} feed ${useCase.name}`
+      : `${domains.length} of ${state.architecture.domains.length} domains feed ${focused.name}`
+    : "";
+  $("#overview-show-all-domains").textContent = useCase ? "Show full map" : "Show all domains";
   const containers = modelContainers();
   const allLayers = containers.flatMap(container => Object.values(container.layers));
   const tableCount = allLayers.reduce((count, layer) => count + layer.tables.length, 0);
   const relationshipCount = allLayers.reduce((count, layer) => count + layer.relationships.length, 0);
   $("#architecture-summary").innerHTML = [
-    ["Data domains", domains.length],
-    ["Data products", state.architecture.data_products.length],
+    [focused ? "Feeding domains" : "Data domains", domains.length],
+    [useCase ? "Source data products" : "Data products", products.length],
+    ["Use cases", cases.length],
     ["Modeled tables", tableCount],
     ["Relationships", relationshipCount]
   ].map(([label, count]) => `<div class="architecture-stat"><span>${esc(label)}</span><strong>${count}</strong></div>`).join("");
@@ -556,17 +601,20 @@ function renderArchitectureOverview() {
     };
     return `<div class="overview-row" data-domain-row="${esc(domain.id)}">${domainCell}${sourceCell}${domainLayers().map(layer => `<div class="overview-flow-arrow" aria-hidden="true"><span>→</span></div>${layerCell(layer)}`).join("")}</div>`;
   }).join("");
-  const productCards = state.architecture.data_products.map(product => {
-    const sourceDomains = product.domain_ids.map(id => state.architecture.domains.find(domain => domain.id === id)).filter(Boolean);
-    const sources = sourceDomains.length
-      ? sourceDomains.map(domain => `<span class="overview-product-source">${esc(domain.name)}</span>`).join("")
-      : '<span class="overview-source-empty">No source domains selected</span>';
-    const tables = product.layers.gold.tables;
+  const renderOutputCard = (item, layer, sourceIds) => {
+    const isUseCase = layer === "use_case";
+    const sources = sourceIds.map(id => modelContainer(id)).filter(Boolean);
+    const tables = item.layers[layer].tables;
     const preview = tables.slice(0, 3).map(table => `<span class="overview-table-name" title="${esc(table.name)}"><span>▤</span>${esc(table.name)}</span>`).join("");
     const more = tables.length > 3 ? `<span class="overview-more">+${tables.length - 3} more</span>` : "";
-    return `<article class="overview-product-card" data-product-id="${esc(product.id)}"><div class="overview-product-main"><div class="overview-product-heading-row"><span class="overview-product-icon" aria-hidden="true">◇</span><div class="overview-product-identity"><strong>${esc(product.name)}</strong><small>${esc(product.description || `${layerLabel("gold")} data product`)}</small></div></div><div class="overview-product-actions-row"><span class="overview-product-count">${tables.length} ${esc(layerLabel("gold"))} table${tables.length === 1 ? "" : "s"}</span><div class="overview-product-actions"><button type="button" class="mini-button" data-product-open="${esc(product.id)}">Open ERD <span aria-hidden="true">↗</span></button><button type="button" class="mini-button" data-product-edit="${esc(product.id)}">Edit</button></div></div></div><div class="overview-product-sources"><strong>Fed by</strong><div class="overview-product-source-list">${sources}</div></div>${tables.length ? `<div class="overview-product-tables">${preview}${more}</div>` : `<div class="overview-no-tables">No ${esc(layerLabel("gold"))} tables yet</div>`}</article>`;
-  }).join("");
-  grid.innerHTML = `<div class="architecture-map-layout" style="--map-min-width: ${Math.max(760, 455 + layers.length * 145)}px"><svg class="architecture-flow-links" aria-hidden="true"><defs><marker id="architecture-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs></svg><div class="architecture-domain-map">${header}${rows}${emptyDomains}</div><section class="overview-products"><div class="overview-products-heading"><div><h2>${esc(layerLabel("gold"))} data products</h2><p>Arrows show feeding domains.</p></div>${layerMenu("gold", renameButton("gold"))}</div>${productCards ? `<div class="overview-products-grid">${productCards}</div>` : '<div class="overview-products-empty">Create a data product to define a cross-domain output.</div>'}</section></div>`;
+    const current = item.id === focused?.id;
+    const focusTitle = current ? "Clear focus" : isUseCase ? "Show upstream products and domains" : "Show feeding domains";
+    const title = `<button type="button" class="overview-product-focus" data-focus-output aria-pressed="${current}" title="${focusTitle}"><strong>${esc(item.name)}</strong></button>`;
+    return `<article class="overview-product-card${isUseCase ? " overview-use-case-card" : ""}${current ? " overview-product-focused" : ""}" data-output-id="${esc(item.id)}" data-output-layer="${layer}"><div class="overview-product-main"><div class="overview-product-heading-row"><span class="overview-product-icon" aria-hidden="true">${isUseCase ? "⌘" : "◇"}</span><div class="overview-product-identity">${title}<small>${esc(item.description || (isUseCase ? "Use case" : `${layerLabel("gold")} data product`))}</small></div></div><div class="overview-product-actions-row"><span class="overview-product-count">${tables.length} table${tables.length === 1 ? "" : "s"}</span><div class="overview-product-actions"><button type="button" class="mini-button" data-output-open>Open ERD <span aria-hidden="true">↗</span></button><button type="button" class="mini-button" data-output-edit>Edit</button></div></div></div><div class="overview-product-sources"><strong>${isUseCase ? "Consumes" : "Fed by"}</strong><div class="overview-product-source-list">${sources.map(source => `<span class="overview-product-source">${esc(source.name)}</span>`).join("")}</div></div>${tables.length ? `<div class="overview-product-tables">${preview}${more}</div>` : '<div class="overview-no-tables">No tables yet</div>'}</article>`;
+  };
+  const productCards = products.map(product => renderOutputCard(product, "gold", product.domain_ids)).join("");
+  const useCaseCards = cases.map(item => renderOutputCard(item, "use_case", item.product_ids)).join("");
+  grid.innerHTML = `<div class="architecture-map-layout" style="--map-min-width: ${Math.max(970, 675 + layers.length * 145)}px"><svg class="architecture-flow-links" aria-hidden="true"><defs><marker id="architecture-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs></svg><div class="architecture-domain-map">${header}${rows}${emptyDomains}</div><section class="overview-products"><div class="overview-products-heading"><div><h2>${esc(layerLabel("gold"))} data products</h2><p>Arrows show feeding domains.</p></div>${layerMenu("gold", renameButton("gold"))}</div>${productCards ? `<div class="overview-products-grid">${productCards}</div>` : '<div class="overview-products-empty">Create a data product to define a cross-domain output.</div>'}</section><section class="overview-products" id="overview-use-cases"><div class="overview-products-heading"><div><h2>Use cases</h2><p>Consume one or more Gold data products.</p></div></div>${useCaseCards ? `<div class="overview-products-grid">${useCaseCards}</div>` : '<div class="overview-products-empty">Add a use case to show what your data products support.</div>'}</section></div>`;
   requestAnimationFrame(renderArchitectureLinks);
 }
 
@@ -583,14 +631,22 @@ function renderArchitectureLinks() {
   svg.querySelectorAll(".architecture-flow-link").forEach(path => path.remove());
 
   const finalDomainLayer = domainLayers().at(-1);
-  const sources = [...layout.querySelectorAll(".overview-layer")].filter(card => card.dataset.layer === finalDomainLayer);
-  const products = [...layout.querySelectorAll(".overview-product-card")];
-  for (const product of state.architecture.data_products) {
-    const target = products.find(card => card.dataset.productId === product.id);
+  const sources = finalDomainLayer
+    ? [...layout.querySelectorAll(".overview-layer")].filter(card => card.dataset.layer === finalDomainLayer)
+    : [...layout.querySelectorAll(".overview-row")];
+  const outputs = new Map([...layout.querySelectorAll("[data-output-id]")].map(card => [card.dataset.outputId, card]));
+  const domainSources = new Map(sources.map(card => [card.dataset.domain ?? card.dataset.domainRow, card]));
+  const { product, products, cases } = overviewScope();
+  const links = [
+    ...(product ? [product] : products).map(item => ({ id: item.id, sources: item.domain_ids, cards: domainSources })),
+    ...cases.map(item => ({ id: item.id, sources: item.product_ids, cards: outputs })),
+  ];
+  for (const link of links) {
+    const target = outputs.get(link.id);
     if (!target) continue;
     const targetBounds = target.getBoundingClientRect();
-    for (const domainId of product.domain_ids) {
-      const source = sources.find(card => card.dataset.domain === domainId);
+    for (const sourceId of link.sources) {
+      const source = link.cards.get(sourceId);
       if (!source) continue;
       const sourceBounds = source.getBoundingClientRect();
       const fromX = sourceBounds.right - bounds.left;
@@ -1111,7 +1167,7 @@ function renderVersionHistory() {
   const list = versions.length ? versions.map((version, index) => {
     const date = new Date(version.created_at);
     const timestamp = Number.isNaN(date.getTime()) ? version.created_at : date.toLocaleString();
-    return `<article class="version-card"><div class="version-card-top"><div><div class="version-name">${esc(version.name)}${index === 0 ? '<span class="latest-badge">LATEST</span>' : ""}</div><div class="version-date">${esc(timestamp)}</div></div><button class="button button-quiet restore-version" data-version-id="${esc(version.id)}">Restore</button></div>${version.description ? `<p class="version-description">${esc(version.description)}</p>` : ""}<div class="version-stats"><span>${version.domain_count} domain${version.domain_count === 1 ? "" : "s"}</span><span>${version.data_product_count ?? 0} data product${version.data_product_count === 1 ? "" : "s"}</span><span>${version.table_count} tables</span><span>${version.relationship_count} relationships</span></div></article>`;
+    return `<article class="version-card"><div class="version-card-top"><div><div class="version-name">${esc(version.name)}${index === 0 ? '<span class="latest-badge">LATEST</span>' : ""}</div><div class="version-date">${esc(timestamp)}</div></div><button class="button button-quiet restore-version" data-version-id="${esc(version.id)}">Restore</button></div>${version.description ? `<p class="version-description">${esc(version.description)}</p>` : ""}<div class="version-stats"><span>${version.domain_count} domain${version.domain_count === 1 ? "" : "s"}</span><span>${version.data_product_count ?? 0} data product${version.data_product_count === 1 ? "" : "s"}</span><span>${version.use_case_count ?? 0} use cases</span><span>${version.table_count} tables</span><span>${version.relationship_count} relationships</span></div></article>`;
   }).join("") : '<div class="versions-empty"><div class="inspector-empty-icon">↺</div><strong>No saved versions yet</strong><p>Create a version to preserve a complete snapshot of your medallion architecture.</p></div>';
   root.innerHTML = `<div class="modal-backdrop"><section class="modal version-modal"><div class="modal-head"><div><h2>Architecture versions</h2><p class="version-modal-intro">Each version preserves the complete architecture, across every domain and layer.</p></div><button type="button" class="modal-close" aria-label="Close">×</button></div><div class="modal-body version-list">${list}</div><div class="modal-foot"><button type="button" class="button button-quiet modal-cancel">Close</button><button type="button" class="button button-primary" id="history-create-version">＋ Create version</button></div></section></div>`;
   const close = () => { root.innerHTML = ""; };
@@ -1130,6 +1186,7 @@ function renderVersionHistory() {
       if (!response.ok) throw new Error(await response.text() || `Could not restore version (${response.status})`);
       const result = await response.json();
       state.architecture = result.architecture;
+      state.focusedOutputId = null;
       state.domainId = state.architecture.domains[0]?.id ?? null;
       state.dataProductId = null;
       state.layer = "bronze";
@@ -1193,7 +1250,7 @@ function moveDomainLayer(layer, direction) {
   const target = index + direction;
   if (index < 0 || target < 0 || target >= order.length) return;
   [order[index], order[target]] = [order[target], order[index]];
-  const positions = new Map([...order, "gold"].map((id, position) => [id, position]));
+  const positions = new Map([...order, "gold", "use_case"].map((id, position) => [id, position]));
   for (const container of modelContainers()) {
     for (const [targetLayer, model] of Object.entries(container.layers)) {
       for (const table of model.tables) {
@@ -1266,7 +1323,7 @@ function openDomainModal(domain = null) {
       Object.assign(domain, { name, source: sourceSystems.join(", "), source_systems: sourceSystems, task_link: taskLink ?? "", description: form.get("description").trim() });
     }
     else {
-      const fresh = { id: makeId(), name, source: sourceSystems.join(", "), source_systems: sourceSystems, task_link: taskLink ?? "", description: form.get("description").trim(), layers: Object.fromEntries(architectureLayers().map(layer => [layer, emptyLayer()])) };
+      const fresh = { id: makeId(), name, source: sourceSystems.join(", "), source_systems: sourceSystems, task_link: taskLink ?? "", description: form.get("description").trim(), layers: Object.fromEntries([...domainLayers(), "gold"].map(layer => [layer, emptyLayer()])) };
       state.architecture.domains.push(fresh); state.domainId = fresh.id; state.dataProductId = null; state.layer = "bronze"; state.selectedTableId = null;
     }
     mutateAndRender();
@@ -1276,7 +1333,7 @@ function openDomainModal(domain = null) {
       alert("This domain feeds one or more data products. Remove it from those products before deleting the domain.");
       return;
     }
-    const referencedTables = architectureLayers().flatMap(layer => domain.layers[layer].tables.filter(table => lineageDependents({ domain_id: domain.id, layer, table_id: table.id }).length));
+    const referencedTables = architectureLayers().flatMap(layer => (domain.layers[layer]?.tables ?? []).filter(table => lineageDependents({ domain_id: domain.id, layer, table_id: table.id }).length));
     if (referencedTables.length) {
       alert("This domain contains tables referenced by column lineage. Remove those source references before deleting the domain.");
       return;
@@ -1320,6 +1377,11 @@ function openDataProductModal(product = null) {
     mutateAndRender();
   });
   if (product) $("#delete-data-product").addEventListener("click", () => {
+    const consumers = useCases().filter(item => item.product_ids.includes(product.id));
+    if (consumers.length) {
+      alert(`This data product is consumed by ${consumers.map(item => item.name).join(", ")}. Update those use cases before deleting it.`);
+      return;
+    }
     const dependents = product.layers.gold.tables.flatMap(table => lineageDependents({
       domain_id: product.id,
       layer: "gold",
@@ -1342,8 +1404,58 @@ function openDataProductModal(product = null) {
   });
 }
 
+function openUseCaseModal(useCase = null) {
+  if (!state.architecture?.data_products.length) {
+    alert("Add at least one Gold data product before creating a use case.");
+    return;
+  }
+  const sources = new Set(useCase?.product_ids ?? []);
+  const options = state.architecture.data_products.map(product => `<label class="data-product-domain-option"><input type="checkbox" name="product_ids" value="${esc(product.id)}" ${sources.has(product.id) ? "checked" : ""}><span>${esc(product.name)}</span></label>`).join("");
+  const content = `<label class="field-label" for="use-case-name">Use case name</label><input class="field-input" id="use-case-name" name="name" required maxlength="80" value="${esc(useCase?.name ?? "")}"><label class="field-label" for="use-case-description">Description</label><textarea class="field-textarea" id="use-case-description" name="description" maxlength="500">${esc(useCase?.description ?? "")}</textarea><fieldset class="data-product-domain-fieldset"><legend class="field-label">Gold data products consumed</legend><p class="subtle-hint">Select every Gold data product this use case consumes.</p><div class="data-product-domain-options">${options}</div></fieldset>${useCase ? '<div class="use-case-delete"><button type="button" class="mini-button delete" id="delete-use-case">Delete this use case</button></div>' : ""}`;
+  showModal(useCase ? "Edit use case" : "Add use case", content, form => {
+    const name = form.get("name").trim();
+    const productIds = [...new Set(form.getAll("product_ids"))];
+    if (!name) throw new Error("Enter a use case name.");
+    if (!productIds.length) throw new Error("Select at least one Gold data product.");
+    if (useCases().some(item => item.id !== useCase?.id && item.name.trim().toLowerCase() === name.toLowerCase())) {
+      throw new Error("A use case with this name already exists.");
+    }
+    if (useCase?.layers.use_case.tables.some(table => table.columns.some(column =>
+      (column.source_tables ?? []).some(reference => reference.layer === "gold" && !productIds.includes(reference.domain_id))
+    ))) throw new Error("Update column lineage before removing a Gold data product used by it.");
+    const fields = { name, description: form.get("description").trim(), product_ids: productIds };
+    if (useCase) {
+      Object.assign(useCase, fields);
+    } else {
+      const item = { id: makeId(), ...fields, layers: { use_case: emptyLayer() } };
+      (state.architecture.use_cases ??= []).push(item);
+      state.useCaseId = item.id;
+      state.layer = "use_case";
+      state.selectedTableId = null;
+    }
+    mutateAndRender();
+    if (!useCase && state.view === "overview") {
+      requestAnimationFrame(() => {
+        $("#overview-use-cases")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        $(`[data-output-id="${CSS.escape(state.useCaseId)}"] [data-output-open]`)?.focus({ preventScroll: true });
+      });
+    }
+  });
+  $("#use-case-name")?.focus();
+  if (useCase) $("#delete-use-case").addEventListener("click", () => {
+    if (!confirm(`Delete "${useCase.name}" and its modeled tables?`)) return;
+    state.architecture.use_cases = useCases().filter(item => item.id !== useCase.id);
+    if (state.useCaseId === useCase.id) {
+      state.useCaseId = null;
+      state.selectedTableId = null;
+    }
+    $("#modal-root").innerHTML = "";
+    mutateAndRender();
+  });
+}
+
 function openCopyLayerModal() {
-  if (state.layer === "gold") return;
+  if (!domainLayers().includes(state.layer)) return;
   const currentIndex = domainLayers().indexOf(state.layer);
   const targetLayer = state.layer === "bronze"
     ? domainLayers()[Math.min(currentIndex + 1, domainLayers().length - 1)]
@@ -1858,7 +1970,7 @@ function downloadDrawioDiagram() {
 }
 
 const csvRequiredHeaders = ["domain", "layer", "table_name", "table_description", "column_name", "data_type", "column_description", "is_primary_key", "is_foreign_key", "is_nullable"];
-const csvHeaders = ["domain", "data_product", "layer", "source_system", ...csvRequiredHeaders.slice(2, 9), "is_cde", ...csvRequiredHeaders.slice(9), "source_tables", "source_columns", "transformation_applied", "transformation_sql"];
+const csvHeaders = ["domain", "data_product", "layer", "source_system", ...csvRequiredHeaders.slice(2, 9), "is_cde", ...csvRequiredHeaders.slice(9), "source_tables", "source_columns", "transformation_applied", "transformation_sql", "use_case"];
 
 function downloadCsvTemplate() {
   const csv = `${csvHeaders.join(",")}\r\n`;
@@ -1926,6 +2038,7 @@ function normalizeCsvLayer(value, row) {
   if (namedLayer) return namedLayer;
   if (domainLayers().includes("silver_standardized") && ["silver_standardized", "silverstandardized"].includes(normalized)) return "silver_standardized";
   if (domainLayers().includes("silver_integrated") && ["silver_integrated", "silverintegrated"].includes(normalized)) return "silver_integrated";
+  if (normalized === "use_cases") return "use_case";
   if (normalized === "silver") throw new Error(`Row ${row}: use "silver_standardized" or "silver_integrated" for the Silver layer.`);
   throw new Error(`Row ${row}: use an existing layer name or layer ID.`);
 }
@@ -1962,6 +2075,9 @@ function resolveCsvSourceTable(parts, candidates, targetLayer, targetTable, row,
   if (!matches.length) throw new Error(`Row ${row}: ${fieldName} refers to a missing domain or data product table "${containerName} / ${layerLabel(layer)} / ${tableName}".`);
   if (matches.length > 1) throw new Error(`Row ${row}: ${fieldName} is ambiguous for "${containerName} / ${layerLabel(layer)} / ${tableName}". Use the data product name.`);
   const entry = matches[0];
+  if (targetLayer === "use_case" && !useCaseSourceAllowed(targetTable.domain, layer, entry.domain.id)) {
+    throw new Error(`Row ${row}: ${fieldName} must come from a selected Gold data product or the same use case.`);
+  }
   if (architectureLayers().indexOf(layer) > architectureLayers().indexOf(targetLayer)) {
     throw new Error(`Row ${row}: ${fieldName} must refer to the current or a preceding layer.`);
   }
@@ -1983,7 +2099,13 @@ function prepareCsvImport(text) {
     try { layerName = normalizeCsvLayer(record.layer, csvRow); }
     catch (error) { errors.push(error.message); continue; }
     let domain;
-    if (layerName === "gold") {
+    if (layerName === "use_case") {
+      domain = useCases().find(item => item.name.trim().toLowerCase() === (record.use_case ?? "").toLowerCase());
+      if (!domain) {
+        errors.push(`Row ${csvRow}: name an existing use case in use_case.`);
+        continue;
+      }
+    } else if (layerName === "gold") {
       const productName = (record.data_product || record.domain).toLowerCase();
       domain = state.architecture.data_products.find(item => item.name.trim().toLowerCase() === productName);
       if (!domain && !record.data_product) {
@@ -2078,7 +2200,7 @@ function prepareCsvImport(text) {
 }
 
 function openCsvImportModal() {
-  const content = `<p class="csv-intro">Upload one CSV containing table columns. Specify the domain for domain layers or the data product for the output layer. Rows with the same model, layer, and table name are grouped into one table.</p><div class="csv-template-row"><span>Need the column headers?</span><button type="button" class="mini-button" id="download-csv-template">Download CSV template</button></div><label class="field-label" for="csv-file">CSV file</label><input class="field-input csv-file-input" id="csv-file" name="csvFile" type="file" accept=".csv,text/csv" required><div class="csv-format"><strong>Headers (CDE, source, and transformation fields are optional)</strong><code>${csvHeaders.join(", ")}</code><span>Use domain for domain layers and data_product for the output layer. Use the layer name shown on the map or its stable ID. Boolean values: true/false, yes/no, or 1/0. Blank is_nullable defaults to true; blank key and is_cde flags default to false. Bronze rows require source_system to match one of the selected domain's source systems.</span><span>Separate multiple source references with semicolons. Use model / layer / table for source_tables and model / layer / table / column for source_columns, where model is a domain or data product name. Every source column must also list its table in source_tables.</span><span>transformation_applied is a descriptive note; transformation_sql is the raw SQL expression, shown on demand in the ERD inspector. SQL is stored for reference and is not executed by the app.</span><span>Table names must be new within the selected domain or data product and layer. The import is all-or-nothing.</span></div>`;
+  const content = `<p class="csv-intro">Upload one CSV containing table columns. Specify the domain, Gold data product, or use case. Rows with the same model, layer, and table name are grouped into one table.</p><div class="csv-template-row"><span>Need the column headers?</span><button type="button" class="mini-button" id="download-csv-template">Download CSV template</button></div><label class="field-label" for="csv-file">CSV file</label><input class="field-input csv-file-input" id="csv-file" name="csvFile" type="file" accept=".csv,text/csv" required><div class="csv-format"><strong>Headers (CDE, source, and transformation fields are optional)</strong><code>${csvHeaders.join(", ")}</code><span>Use domain for domain layers, data_product for Gold, and use_case for use cases. Use the layer name shown on the map or its stable ID. Boolean values: true/false, yes/no, or 1/0. Blank is_nullable defaults to true; blank key and is_cde flags default to false. Bronze rows require source_system to match one of the selected domain's source systems.</span><span>Separate multiple source references with semicolons. Use model / layer / table for source_tables and model / layer / table / column for source_columns, where model is a domain, data product, or use case name. Every source column must also list its table in source_tables.</span><span>transformation_applied is a descriptive note; transformation_sql is the raw SQL expression, shown on demand in the ERD inspector. SQL is stored for reference and is not executed by the app.</span><span>Table names must be new within the selected model and layer. The import is all-or-nothing.</span></div>`;
   showModal("Import tables from CSV", content, async form => {
     const file = form.get("csvFile");
     if (!(file instanceof File) || !file.size) throw new Error("Choose a CSV file to import.");
@@ -2087,7 +2209,7 @@ function openCsvImportModal() {
     await state.saveQueue;
     if (state.lastSaveError) throw new Error("The current architecture has unsaved changes. Resolve the save error before importing.");
     const updatedArchitecture = structuredClone(state.architecture);
-    const containerById = new Map([...updatedArchitecture.domains, ...updatedArchitecture.data_products].map(container => [container.id, container]));
+    const containerById = new Map([...updatedArchitecture.domains, ...updatedArchitecture.data_products, ...(updatedArchitecture.use_cases ?? [])].map(container => [container.id, container]));
     const positionCounts = new Map();
     for (const table of tables) {
       const domain = containerById.get(table.domain.id);
@@ -2115,7 +2237,8 @@ function openCsvImportModal() {
     if (!response.ok) throw new Error(await response.text() || `Import failed (${response.status})`);
     state.architecture = updatedArchitecture;
     state.dataProductId = tables[0].layerName === "gold" ? tables[0].domain.id : null;
-    state.domainId = state.dataProductId
+    if (tables[0].layerName === "use_case") state.useCaseId = tables[0].domain.id;
+    else state.domainId = state.dataProductId
       ? containerById.get(state.dataProductId).domain_ids[0]
       : tables[0].domain.id;
     state.layer = tables[0].layerName;
@@ -2371,7 +2494,7 @@ function openSearchDestination(result) {
   if (result.kind === "Layer") {
     if (!architectureLayers().includes(target.layer)) throw new Error("This layer is no longer available.");
     setView("overview");
-    requestAnimationFrame(() => reveal($(selector("data-layer-menu", target.layer))?.parentElement));
+    requestAnimationFrame(() => reveal(target.layer === "use_case" ? $("#overview-use-cases") : $(selector("data-layer-menu", target.layer))?.parentElement));
     return;
   }
   const container = modelContainer(target.container);
@@ -2388,7 +2511,8 @@ function openSearchDestination(result) {
     throw new Error("This record is no longer available.");
   }
   state.layer = layer;
-  state.domainId = target.product ? container.domain_ids[0] : container.id;
+  if (layer === "use_case") state.useCaseId = container.id;
+  else state.domainId = target.product ? container.domain_ids[0] : container.id;
   state.dataProductId = target.product ? container.id : null;
   state.selectedTableId = table?.id ?? null;
   state.expandedTableId = target.column ? table.id : null;
@@ -2521,6 +2645,7 @@ $("#add-domain").addEventListener("click", () => openDomainModal());
 $("#import-csv").addEventListener("click", openCsvImportModal);
 $("#overview-add-layer").addEventListener("click", () => { if (state.architecture) openLayerNameModal(); });
 $("#overview-add-domain").addEventListener("click", () => openDomainModal());
+$("#overview-add-use-case").addEventListener("click", () => openUseCaseModal());
 $("#overview-add-product").addEventListener("click", () => openDataProductModal());
 $("#show-overview").addEventListener("click", () => setView("overview"));
 $("#show-designer").addEventListener("click", () => setView("designer"));
@@ -2568,21 +2693,31 @@ $("#export-sttm").addEventListener("click", async event => {
   }
 });
 $("#edit-domain").addEventListener("click", () => { if (currentDomain()) openDomainModal(currentDomain()); });
+$("#edit-use-case").addEventListener("click", () => { if (currentUseCase()) openUseCaseModal(currentUseCase()); });
 $("#edit-data-product").addEventListener("click", () => { if (currentDataProduct()) openDataProductModal(currentDataProduct()); });
 $("#add-table").addEventListener("click", () => {
   if (!currentLayer() && state.layer === "gold") openDataProductModal();
+  else if (!currentLayer() && state.layer === "use_case") openUseCaseModal();
   else if (!currentDomain()) openDomainModal();
   else openTableModal();
 });
 $("#empty-add-table").addEventListener("click", () => {
   if (!currentLayer() && state.layer === "gold") openDataProductModal();
+  else if (!currentLayer() && state.layer === "use_case") openUseCaseModal();
   else if (!currentDomain()) openDomainModal();
   else openTableModal();
 });
 $("#domain-list").addEventListener("click", event => {
   const button = event.target.closest("[data-domain]");
   if (!button) return;
+  if (state.layer === "use_case") state.layer = domainLayers()[0] ?? "gold";
   state.domainId = button.dataset.domain; state.dataProductId = null; state.selectedTableId = null; setView("designer"); render();
+});
+$("#overview-show-all-domains").addEventListener("click", () => {
+  const { focused } = overviewScope();
+  state.focusedOutputId = null;
+  renderArchitectureOverview();
+  if (focused) $(`[data-output-id="${CSS.escape(focused.id)}"] [data-focus-output]`)?.focus({ preventScroll: true });
 });
 $("#architecture-grid").addEventListener("click", event => {
   if (event.target.closest("#empty-overview-add-domain")) {
@@ -2605,22 +2740,36 @@ $("#architecture-grid").addEventListener("click", event => {
     openLayerNameModal(rename.dataset.renameLayer);
     return;
   }
-  const productOpen = event.target.closest("[data-product-open]");
-  if (productOpen) {
-    const product = state.architecture.data_products.find(item => item.id === productOpen.dataset.productOpen);
-    if (!product) return;
-    state.dataProductId = product.id;
-    state.domainId = product.domain_ids[0];
-    state.layer = "gold";
+  const productOpen = event.target.closest("[data-output-open]");
+  const productEdit = event.target.closest("[data-output-edit]");
+  if (productOpen || productEdit) {
+    const card = event.target.closest("[data-output-id]");
+    const item = modelContainer(card.dataset.outputId);
+    if (!item) return;
+    const isUseCase = card.dataset.outputLayer === "use_case";
+    if (productEdit) {
+      if (isUseCase) openUseCaseModal(item);
+      else openDataProductModal(item);
+      return;
+    }
+    state.focusedOutputId = item.id;
+    if (isUseCase) state.useCaseId = item.id;
+    else {
+      state.dataProductId = item.id;
+      state.domainId = item.domain_ids[0];
+    }
+    state.layer = card.dataset.outputLayer;
     state.selectedTableId = null;
     setView("designer");
     render();
     return;
   }
-  const productEdit = event.target.closest("[data-product-edit]");
-  if (productEdit) {
-    const product = state.architecture.data_products.find(item => item.id === productEdit.dataset.productEdit);
-    if (product) openDataProductModal(product);
+  const outputCard = event.target.closest("[data-output-id]");
+  if (outputCard) {
+    const id = outputCard.dataset.outputId;
+    state.focusedOutputId = state.focusedOutputId === id ? null : id;
+    renderArchitectureOverview();
+    $(`[data-output-id="${CSS.escape(id)}"] [data-focus-output]`)?.focus({ preventScroll: true });
     return;
   }
   const button = event.target.closest(".overview-layer");
@@ -2643,6 +2792,17 @@ $("#architecture-grid").addEventListener("keydown", event => {
     menu.open = false;
     $("summary", menu).focus();
   }
+});
+$("#use-case-subtabs").addEventListener("click", event => {
+  if (event.target.closest("[data-add-use-case]")) {
+    openUseCaseModal();
+    return;
+  }
+  const tab = event.target.closest("[data-use-case]");
+  if (!tab) return;
+  state.useCaseId = tab.dataset.useCase;
+  state.selectedTableId = null;
+  render();
 });
 $("#gold-subtabs").addEventListener("click", event => {
   if (event.target.closest("[data-add-data-product]")) {
