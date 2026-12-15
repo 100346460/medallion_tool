@@ -1697,6 +1697,11 @@ function saveTableForm(form, table) {
     const key = name.toLowerCase();
     if (!name || names.has(key)) {
       const message = name ? `Column "${name}" appears more than once. Use a unique name.` : "Enter a name for this column.";
+      if (row.hidden) {
+        const search = $("#table-column-search");
+        search.value = "";
+        search.dispatchEvent(new Event("input"));
+      }
       row.open = true;
       input.setAttribute("aria-invalid", "true");
       const error = $(".column-name-error", row);
@@ -1771,40 +1776,69 @@ function openTableModal(table = null) {
         <button type="button" class="button button-primary" id="add-column">＋ Add column</button>
       </div>
     </div>
+    <input type="search" class="field-input" id="table-column-search" aria-label="Search column details" aria-controls="column-editor" placeholder="Search column details">
     <div id="column-editor">${columns.map((column, index) => columnRow(column, state.layer, activeTable?.id, !activeTable && index === 0)).join("")}</div>
-    <p id="table-columns-empty" class="subtle-hint" hidden>No columns yet. Select Add column to create one.</p>
+    <p id="table-columns-empty" class="subtle-hint" role="status" hidden></p>
   </section>`;
   showModal(activeTable ? "Edit table" : "Add table to " + layerLabel(state.layer), content, form => saveTableForm(form, activeTable), activeTable ? "Save changes" : "Create table");
   const editor = $("#column-editor");
   const addColumn = $("#add-column");
-  const updateCount = () => {
-    const count = editor.children.length;
-    $("#table-column-count").textContent = `(${count})`;
-    $("#table-columns-empty").hidden = count > 0;
+  const search = $("#table-column-search");
+  const filterColumns = () => {
+    const query = search.value.trim().toLowerCase();
+    const rows = [...editor.children];
+    let matches = 0;
+    for (const row of rows) {
+      const details = query ? [
+        ...[...row.querySelectorAll("input:not([type=checkbox]), textarea")].map(field => field.value),
+        $(".column-summary-type", row).textContent,
+        $(".column-summary-flags", row).textContent,
+        ...[...row.querySelectorAll('input[type="checkbox"]:checked')].map(input => input.closest("label").textContent.trim()),
+        $(".column-nullable", row).checked ? "" : "Not nullable",
+        ...[...row.querySelectorAll("option:checked")].map(option => option.textContent)
+      ] : [];
+      row.hidden = Boolean(query) && !details.some(detail => detail.toLowerCase().includes(query));
+      if (!row.hidden) matches++;
+    }
+    $("#table-column-count").textContent = query ? `(${matches} of ${rows.length})` : `(${rows.length})`;
+    const empty = $("#table-columns-empty");
+    empty.textContent = query ? "No columns match your search." : "No columns yet. Select Add column to create one.";
+    empty.hidden = matches > 0;
   };
+  search.addEventListener("input", filterColumns);
+  search.addEventListener("keydown", event => {
+    if (event.key === "Enter") event.preventDefault();
+  });
+  editor.addEventListener("focusout", event => {
+    if (search.value && !event.target.closest(".column-editor-row")?.contains(event.relatedTarget)) filterColumns();
+  });
   const refreshSummary = row => {
     const name = $(".column-name-input", row).value.trim();
     $(".column-summary-name", row).textContent = name || "New column";
     $(".column-summary-type", row).textContent = $(".column-type-input", row).value.trim() || "TEXT";
     $(".column-summary-flags", row).textContent = [["pk", "PK"], ["fk", "FK"], ["cde", "CDE"]]
       .filter(([flag]) => $(`.column-${flag}`, row).checked).map(([, label]) => label).join(" · ");
-    $(".column-remove", row).setAttribute("aria-label", name ? `Remove column ${name}` : "Remove new column");
+    $(".column-remove", row).setAttribute("aria-label", name ? `Delete column ${name}` : "Delete new column");
   };
-  updateCount();
+  filterColumns();
   addColumn.addEventListener("click", () => {
     editor.insertAdjacentHTML("beforeend", columnRow({ name: "", type: "TEXT" }, state.layer, activeTable?.id));
     const row = editor.lastElementChild;
+    search.value = "";
     row.open = true;
-    updateCount();
+    filterColumns();
     $(".column-name-input", row).focus();
   });
   editor.addEventListener("click", event => {
     if (!event.target.closest(".column-remove")) return;
+    event.preventDefault();
     const row = event.target.closest(".column-editor-row");
-    const neighbor = row.nextElementSibling ?? row.previousElementSibling;
+    const savedColumn = activeTable?.columns.find(column => column.id === row.dataset.id);
+    if (savedColumn && !canDeleteTableColumn(activeTable, savedColumn, editor.children.length)) return;
+    if (!confirmColumnDeletion($(".column-name-input", row).value.trim() || savedColumn?.name)) return;
     row.remove();
-    updateCount();
-    (neighbor ? $("summary", neighbor) : addColumn).focus();
+    filterColumns();
+    ($(".column-editor-row:not([hidden]) > summary", editor) ?? addColumn).focus();
   });
   editor.addEventListener("input", event => {
     if (event.target.matches(".column-name-input, .column-type-input, .column-pk, .column-fk, .column-cde")) {
@@ -2056,6 +2090,7 @@ function columnRow(column, layerName, excludedTableId = null, open = false) {
       <strong class="column-summary-name">${esc(name)}</strong>
       <span class="column-summary-type">${esc(column.type || "TEXT")}</span>
       <span class="column-summary-flags">${flags}</span>
+      <button type="button" class="column-delete column-remove" title="Delete column" aria-label="${esc(column.name ? `Delete column ${column.name}` : "Delete new column")}">🗑</button>
     </summary>
     <div class="column-editor-panel">
       <div class="column-editor">
@@ -2079,7 +2114,6 @@ function columnRow(column, layerName, excludedTableId = null, open = false) {
           <label class="lineage-field transformation-field">Raw SQL expression<textarea class="field-textarea transformation-sql-input" spellcheck="false" placeholder="e.g. LOWER(TRIM(source.email))">${esc(column.transformation_sql ?? "")}</textarea></label>
         </div>
       </details>
-      <button type="button" class="button button-quiet column-remove" aria-label="${esc(column.name ? `Remove column ${column.name}` : "Remove new column")}">Remove column</button>
     </div>
   </details>`;
 }
@@ -2438,12 +2472,12 @@ function openCsvImportModal() {
   $("#download-csv-template").addEventListener("click", downloadCsvTemplate);
 }
 
-function deleteTableColumn(table, column) {
+function canDeleteTableColumn(table, column, columnCount = table.columns.length) {
   const target = { domain_id: currentModelId(), layer: state.layer, table_id: table.id };
   const dependents = lineageDependents(target, column.id);
   if (dependents.length) {
     alert(`Cannot delete column "${column.name}" because it is referenced by downstream column lineage:\n${dependents.join("\n")}\nRemove those source-column references first.`);
-    return;
+    return false;
   }
   const relationshipDependents = currentLayer().relationships.filter(relation => (
     relation.fromTable === table.id && relation.fromColumn === column.id
@@ -2451,12 +2485,21 @@ function deleteTableColumn(table, column) {
   ));
   if (relationshipDependents.length) {
     alert(`Cannot delete column "${column.name}" because it is used by a table relationship. Remove the relationship first.`);
-    return;
+    return false;
   }
-  if (table.columns.length <= 1) {
+  if (columnCount <= 1) {
     alert(`Cannot delete "${column.name}" because a table must have at least one column.`);
-    return;
+    return false;
   }
+  return true;
+}
+
+function confirmColumnDeletion(name) {
+  return confirm(name ? `Delete column "${name}"?` : "Delete this column?");
+}
+
+function deleteTableColumn(table, column) {
+  if (!canDeleteTableColumn(table, column) || !confirmColumnDeletion(column.name)) return;
   table.columns = table.columns.filter(item => item.id !== column.id);
   mutateAndRender();
 }
