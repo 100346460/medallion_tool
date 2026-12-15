@@ -38,6 +38,7 @@
 
       <main class="main">
         <header class="topbar">
+          <div class="topbar-version" id="current-version" role="status"></div>
           <div class="topbar-actions">
             <div class="topbar-navigation">
               <button type="button" class="button button-outline" id="show-search">Search</button>
@@ -163,23 +164,23 @@
         </div>
         <section id="architecture-view" class="architecture-view" aria-labelledby="architecture-title">
           <div class="architecture-heading">
-            <div>
-              <div class="eyebrow"><span class="eyebrow-line"></span>ARCHITECTURE MAP</div>
+            <div class="architecture-heading-text">
               <h1 id="architecture-title">Medallion architecture</h1>
-              <p>Explore domain layers and the data products they feed.</p>
+              <div class="architecture-summary" id="architecture-summary"></div>
+              <div class="map-domain-focus" id="map-domain-focus" hidden>
+                <span id="map-domain-focus-status" role="status"></span>
+                <button type="button" class="mini-button" id="overview-show-all-domains">Show all domains</button>
+              </div>
             </div>
-            <div class="heading-actions">
-              <button class="button button-outline" id="overview-add-layer">＋ Add layer</button>
-              <button class="button button-quiet" id="overview-add-domain">＋ Add domain</button>
-              <button class="button button-outline" id="overview-add-product">＋ Add data product</button>
-              <button class="button button-primary" id="overview-add-use-case">＋ Add use case</button>
-            </div>
-          </div>
-          <div class="architecture-summary" id="architecture-summary"></div>
-          <div class="flow-note"><span class="flow-note-icon">ⓘ</span>Select a data product or use case to focus on its upstream sources. Select it again to clear focus.</div>
-          <div class="map-domain-focus" id="map-domain-focus" hidden>
-            <span id="map-domain-focus-status" role="status"></span>
-            <button type="button" class="mini-button" id="overview-show-all-domains">Show all domains</button>
+            <details class="architecture-add" id="overview-add">
+              <summary class="button button-outline" aria-label="Add to architecture">＋ Add <span aria-hidden="true">▾</span></summary>
+              <div class="architecture-add-actions">
+                <button type="button" class="button button-outline" id="overview-add-domain">Data domain</button>
+                <button type="button" class="button button-outline" id="overview-add-layer">Layer</button>
+                <button type="button" class="button button-outline" id="overview-add-product">Data product</button>
+                <button type="button" class="button button-outline" id="overview-add-use-case">Use case</button>
+              </div>
+            </details>
           </div>
           <div class="architecture-grid-scroll" id="architecture-grid-scroll">
             <div class="architecture-grid" id="architecture-grid"><div class="overview-empty" id="architecture-load-status" role="status">Loading architecture…</div></div>
@@ -225,13 +226,6 @@
               <select class="field-select" id="compare-right-version"></select>
             </div>
           </div>
-          <section id="comparison-table-picker" hidden>
-            <button type="button" class="button button-outline" id="comparison-back">← Back to version briefing</button>
-            <div class="comparison-columns">
-              <div><label class="field-label" for="compare-left-table">Reference table</label><select class="field-select" id="compare-left-table"></select></div>
-              <div><label class="field-label" for="compare-right-table">Comparison table</label><select class="field-select" id="compare-right-table"></select></div>
-            </div>
-          </section>
           <p id="comparison-status" role="status" class="comparison-note"></p>
           <div id="comparison-content"></div>
         </div>

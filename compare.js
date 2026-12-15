@@ -1,784 +1,568 @@
-const comparisonKey = (container, layer, table) => JSON.stringify([container, layer, table]);
-const comparisonName = value => (value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
-const comparisonLayerKind = layer => ["gold", "use_case"].includes(layer) ? layer : "domain";
-const comparisonText = value => (value ?? "").trim();
-const comparisonKeys = table => table.columns.filter(column => column.pk).map(column => column.name);
-const sortedComparison = values => JSON.stringify([...new Set(values)].sort());
-
-function readComparisonSnapshot(payload) {
+function comparisonInventory(payload) {
   const snapshot = payload?.architecture ?? payload;
-  if (!Array.isArray(snapshot?.domains) || (snapshot.data_products != null && !Array.isArray(snapshot.data_products))) {
+  if (!Array.isArray(snapshot?.domains)) {
     throw new Error("This saved version did not return a valid architecture snapshot.");
   }
-  return { ...snapshot, data_products: snapshot.data_products ?? [], use_cases: snapshot.use_cases ?? [] };
-}
-
-function indexComparisonSnapshot(snapshot) {
-  const entries = new Map();
   const labels = { ...defaultLayerLabels, ...snapshot.layer_names };
-  const containers = [...snapshot.data_products, ...snapshot.domains, ...(snapshot.use_cases ?? [])];
-  for (const container of containers) {
-    for (const [layer, model] of Object.entries(container.layers)) {
-      for (const table of model.tables) {
-        const key = comparisonKey(container.id, layer, table.id);
-        entries.set(key, { key, table, layer, layerName: labels[layer] ?? layer, container, model });
-      }
-    }
-  }
-  return entries;
-}
-
-function suggestComparisonTable(reference, entries) {
-  const left = reference.table;
-  const fields = new Set(left.columns.map(column => comparisonName(column.name)));
-  const keys = sortedComparison(comparisonKeys(left).map(comparisonName));
-  let best;
-  let bestScore = 0;
-  for (const entry of entries.values()) {
-    const right = entry.table;
-    const sameName = comparisonName(left.name) === comparisonName(right.name);
-    const sameId = left.id === right.id;
-    const overlap = right.columns.filter(column => fields.has(comparisonName(column.name))).length;
-    const similarity = overlap / Math.max(fields.size, right.columns.length, 1);
-    if (!sameId && !sameName && (overlap < 2 || similarity < .5)) continue;
-    const sameKey = keys !== "[]" && keys === sortedComparison(comparisonKeys(right).map(comparisonName));
-    const score = Number(sameId) * 8 + Number(sameName) * 5 + similarity * 3 + Number(sameKey) * 2
-      + Number(entry.layer === reference.layer) + Number(comparisonName(entry.container.name) === comparisonName(reference.container.name));
-    if (score > bestScore) {
-      bestScore = score;
-      best = entry;
-    }
-  }
-  return best;
-}
-
-function comparisonSourceRefs(entry, column) {
-  const columns = column ? [column] : entry.table.columns;
-  return columns.flatMap(field => {
-    const sourceColumns = field.source_columns ?? [];
-    const sourceTables = (field.source_tables ?? []).filter(table => !sourceColumns.some(source =>
-      source.domain_id === table.domain_id && source.layer === table.layer && source.table_id === table.table_id
-    ));
-    return [...sourceColumns, ...sourceTables];
-  });
-}
-
-function resolveComparisonSources(entries, entry, column) {
-  const sources = [];
-  let missing = 0;
-  for (const ref of comparisonSourceRefs(entry, column)) {
-    const source = entries.get(comparisonKey(ref.domain_id, ref.layer, ref.table_id));
-    const field = ref.column_id ? source?.table.columns.find(item => item.id === ref.column_id) : null;
-    if (!source || (ref.column_id && !field)) {
-      missing++;
-    } else {
-      sources.push({ entry: source, column: field });
-    }
-  }
-  return { sources, missing };
-}
-
-function traceComparison(entries, output, field) {
-  const trace = [];
-  const nodeKey = node => JSON.stringify([node.entry.key, node.column?.id ?? null]);
-  const start = { entry: output, column: field };
-  const visited = new Set([nodeKey(start)]);
-  let frontier = [start];
-  let unresolved = 0;
-  while (frontier.length) {
-    const next = [];
-    for (const node of frontier) {
-      // A table-only reference does not establish column-level lineage.
-      if (field && !node.column) continue;
-      const { sources, missing } = resolveComparisonSources(entries, node.entry, node.column);
-      unresolved += missing;
-      for (const source of sources) {
-        const key = nodeKey(source);
-        if (visited.has(key)) continue;
-        visited.add(key);
-        next.push(source);
-      }
-    }
-    if (next.length) trace.push(next);
-    frontier = next;
-  }
-  return { levels: trace, unresolved };
-}
-
-function comparisonFieldChanges(leftEntries, rightEntries, left, right, leftField, rightField) {
-  if (!leftField || !rightField) return [];
-  const sourceNames = (entries, entry, field) => {
-    const resolved = resolveComparisonSources(entries, entry, field);
-    return {
-      signature: sortedComparison(resolved.sources.map(node => JSON.stringify([
-        comparisonName(node.entry.table.name), comparisonName(node.column?.name),
-      ]))),
-      missing: resolved.missing,
-    };
+  const order = snapshot.domain_layer_order ?? [
+    "bronze", "silver_standardized", "silver_integrated",
+    ...Object.keys(snapshot.layer_names ?? {}).filter(id => id.startsWith("layer-"))
+  ];
+  const layerIds = [...new Set([...order, "gold", ...(snapshot.use_cases?.length ? ["use_case"] : [])])];
+  return {
+    snapshot,
+    layers: layerIds.map(id => ({ id, name: labels[id] ?? id })),
+    domains: snapshot.domains
   };
-  const a = sourceNames(leftEntries, left, leftField);
-  const b = sourceNames(rightEntries, right, rightField);
-  const changes = [];
-  if (comparisonName(leftField.type) !== comparisonName(rightField.type)) changes.push("Type");
-  if (["pk", "fk", "cde"].some(key => Boolean(leftField[key]) !== Boolean(rightField[key]))
-      || (leftField.nullable !== false) !== (rightField.nullable !== false)) changes.push("Constraints");
-  if (comparisonText(leftField.description) !== comparisonText(rightField.description)) changes.push("Description");
-  if (comparisonText(leftField.transformation_applied) !== comparisonText(rightField.transformation_applied)
-      || comparisonText(leftField.transformation_sql) !== comparisonText(rightField.transformation_sql)) changes.push("Transformation");
-  if (a.signature !== b.signature) changes.push("Documented sources");
-  if (a.missing || b.missing) changes.push("Unresolved references");
-  return changes;
 }
 
-function comparisonFieldPairs(leftEntries, rightEntries, left, right) {
-  const available = new Set(right.table.columns);
-  const pairs = left.table.columns.map(field => {
-    const match = [...available].find(candidate => comparisonName(candidate.name) === comparisonName(field.name));
-    if (match) available.delete(match);
-    return { left: field, right: match, changes: comparisonFieldChanges(leftEntries, rightEntries, left, right, field, match) };
-  });
-  return [...pairs, ...[...available].map(field => ({ right: field, changes: [] }))];
-}
-
-function comparisonConsumers(entries, target) {
-  return [...entries.values()].filter(entry => entry.key !== target.key && comparisonSourceRefs(entry).some(ref =>
-    comparisonKey(ref.domain_id, ref.layer, ref.table_id) === target.key
-  ));
-}
-
-const comparisonTableLabel = entry => `${entry.container.name} / ${entry.layerName} / ${entry.table.name}`;
-
-function comparisonTraceMarkup(leftTrace, rightTrace) {
-  const { levels: left, unresolved: leftMissing } = leftTrace;
-  const { levels: right, unresolved: rightMissing } = rightTrace;
-  const signature = nodes => sortedComparison(nodes.map(({ entry, column }) => JSON.stringify([
-    comparisonName(entry.table.name), comparisonName(column?.name),
-    comparisonText(column?.transformation_applied), comparisonText(column?.transformation_sql),
-  ])));
-  const stages = Math.max(left.length, right.length);
-  const firstDifference = Array.from({ length: stages }, (_, index) => index)
-    .find(index => signature(left[index] ?? []) !== signature(right[index] ?? []));
-  const renderNodes = nodes => nodes?.length ? nodes.map(({ entry, column }) =>
-    `<li><strong>${esc(entry.table.name)}${column ? `.${esc(column.name)}` : ""}</strong><small>${esc(entry.container.name)} / ${esc(entry.layerName)}${column ? "" : " · table reference"}</small>${column?.transformation_applied ? `<small>${esc(column.transformation_applied)}</small>` : ""}${column?.transformation_sql ? `<details><summary>SQL</summary><pre>${esc(column.transformation_sql)}</pre></details>` : ""}</li>`
-  ).join("") : "<li>No documented source at this step</li>";
-  return `<div class="comparison-trace">${stages ? Array.from({ length: stages }, (_, index) =>
-    `<section class="comparison-step${index === firstDifference ? " comparison-divergence" : ""}"><h4>${index + 1} step${index ? "s" : ""} upstream${index === firstDifference ? " · Nearest upstream difference" : ""}</h4><div class="comparison-columns"><ul>${renderNodes(left[index])}</ul><ul>${renderNodes(right[index])}</ul></div></section>`
-  ).join("") : '<p class="comparison-note">Neither selection has documented upstream lineage.</p>'}${leftMissing || rightMissing ? `<p class="comparison-note">Unresolved source references · Reference ${leftMissing}, comparison ${rightMissing}.</p>` : ""}</div>`;
-}
-
-function comparisonFindings(leftEntries, rightEntries, left, right, pairs, traces) {
-  const findings = [];
-  const leftKey = comparisonKeys(left.table);
-  const rightKey = comparisonKeys(right.table);
-  if (!leftKey.length || !rightKey.length || sortedComparison(leftKey.map(comparisonName)) !== sortedComparison(rightKey.map(comparisonName))) {
-    findings.push(["Check row grain", `Primary keys · Reference: ${leftKey.join(", ") || "undocumented"}. Comparison: ${rightKey.join(", ") || "undocumented"}.`,
-      "Different or undocumented keys can make joins and metric comparisons ambiguous. Verify what one row represents and test key uniqueness."]);
-  } else {
-    findings.push(["Shared key names", leftKey.join(", "), "Matching key names give reviewers a starting point for reconciliation. Verify key semantics and uniqueness in both products."]);
-  }
-  const changes = pairs.filter(pair => pair.changes.includes("Transformation"));
-  if (changes.length) {
-    findings.push(["Different documented logic", changes.map(pair => pair.left.name).join(", "),
-      "The same field name may yield different values. Reconcile representative records, including cases where the source data disagrees."]);
-  }
-  const consumerCounts = [comparisonConsumers(leftEntries, left).length, comparisonConsumers(rightEntries, right).length];
-  if (consumerCounts.some(Boolean)) {
-    findings.push(["Reuse and change impact", `Direct downstream models · Reference: ${consumerCounts[0]}. Comparison: ${consumerCounts[1]}.`,
-      "Reuse can promote consistency and increases the number of known consumers affected by a change. Check ownership and downstream test coverage."]);
-  }
-  if (traces.some(trace => !trace.levels.length || trace.unresolved)) {
-    findings.push(["Lineage coverage", `Documented upstream steps · Reference: ${traces[0].levels.length}. Comparison: ${traces[1].levels.length}.`,
-      "Incomplete lineage limits conclusions about auditability and reuse. Confirm the promotion path with the owning team."]);
-  } else {
-    findings.push(["Promotion depth", `Documented upstream steps · Reference: ${traces[0].levels.length}. Comparison: ${traces[1].levels.length}.`,
-      "Extra steps may create reusable checkpoints and more handoffs to operate. Confirm which models are materialized and measure runtime and freshness separately."]);
-  }
-  return findings.map(([title, evidence, followup]) => `<article class="comparison-finding"><h4>${esc(title)}</h4><p><strong>${esc(evidence)}</strong></p><p>${esc(followup)}</p></article>`).join("");
-}
-
-function comparisonFieldEvidence(entries, entry, field) {
-  if (!field) return '<p class="comparison-note">No field selected.</p>';
-  const source = resolveComparisonSources(entries, entry, field);
-  return `<article class="comparison-evidence"><h4>${esc(field.name)}</h4><p>${esc(field.type || "Type undocumented")}${field.pk ? " · Primary key" : ""}${field.fk ? " · Foreign key" : ""}${field.cde ? " · Critical data element" : ""}${field.nullable === false ? " · Required" : " · Nullable"}</p>
-    ${field.description ? `<p>${esc(field.description)}</p>` : ""}
-    <p><strong>Documented sources</strong> ${source.sources.map(({ entry, column }) => esc(comparisonTableLabel(entry) + (column ? `.${column.name}` : ""))).join(", ") || "None recorded"}</p>
-    <p><strong>Transformation</strong> ${esc(field.transformation_applied || "No note recorded")}</p>
-    ${field.transformation_sql ? `<pre>${esc(field.transformation_sql)}</pre>` : '<p class="comparison-note">No SQL recorded.</p>'}</article>`;
-}
-
-// Compare product boundaries first, then walk their recorded dependency graphs.
-function comparisonInventory(snapshot, entries) {
-  const grouped = new Map();
-  for (const entry of entries.values()) {
-    if (entry.layer !== "gold" && entry.layer !== "use_case") continue;
-    if (!grouped.has(entry.container.id)) grouped.set(entry.container.id, []);
-    grouped.get(entry.container.id).push(entry);
-  }
-  const products = snapshot.data_products.map(product => ({
-    key: JSON.stringify(["product", product.id]), id: product.id, name: product.name,
-    kind: "Data product", outputs: grouped.get(product.id) ?? [],
-  }));
-  const productNames = new Map(snapshot.data_products.map(product => [product.id, product.name]));
-  for (const useCase of snapshot.use_cases ?? []) {
-    products.push({
-      key: JSON.stringify(["use_case", useCase.id]), id: useCase.id, name: useCase.name,
-      kind: "Use case", outputs: grouped.get(useCase.id) ?? [],
-      consumes: useCase.product_ids.map(id => productNames.get(id) ?? id),
-    });
-  }
-  const reachable = comparisonGraph(entries, products.flatMap(product => product.outputs)).nodes;
-  const unlinked = new Map();
-  for (const entry of entries.values()) {
-    if (reachable.has(entry.key)) continue;
-    if (!unlinked.has(entry.container.id)) unlinked.set(entry.container.id, []);
-    unlinked.get(entry.container.id).push(entry);
-  }
-  return [...products, ...snapshot.domains.filter(domain => unlinked.has(domain.id)).map(domain => ({
-    key: JSON.stringify(["domain", domain.id]), id: domain.id, name: domain.name,
-    kind: "Outside product lineage", outputs: unlinked.get(domain.id),
-  }))];
-}
-
-function comparisonGraph(entries, outputs) {
-  const nodes = new Map();
-  const edges = new Map();
-  const impact = new Map();
-  const unresolved = new Set();
-  for (const output of outputs) {
-    const queue = [output];
-    const visited = new Set();
-    for (let index = 0; index < queue.length; index++) {
-      const entry = queue[index];
-      if (visited.has(entry.key)) continue;
-      visited.add(entry.key);
-      nodes.set(entry.key, entry);
-      if (!impact.has(entry.key)) impact.set(entry.key, []);
-      impact.get(entry.key).push(output);
-      if (!edges.has(entry.key)) {
-        const resolved = resolveComparisonSources(entries, entry);
-        const sources = [...new Map(resolved.sources.map(({ entry: source }) => [source.key, source])).values()];
-        edges.set(entry.key, sources);
-        if (resolved.missing) unresolved.add(entry.key);
-      }
-      for (const source of edges.get(entry.key)) {
-        if (!visited.has(source.key)) queue.push(source);
-      }
+function defaultComparisonMatches(reference, comparison) {
+  const nameKey = item => item.name.toLowerCase();
+  const byName = items => {
+    const groups = new Map();
+    for (const item of items) {
+      const key = nameKey(item);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
     }
+    return groups;
+  };
+  const referenceNames = byName(reference);
+  const comparisonNames = byName(comparison);
+  const matches = new Map();
+  for (const [name, items] of referenceNames) {
+    const candidates = comparisonNames.get(name);
+    if (items.length === 1 && candidates?.length === 1) matches.set(items[0].id, candidates[0].id);
   }
-  return { nodes, edges, impact, unresolved };
+  return matches;
 }
 
-// Only unique identities and names establish an automatic alignment. A shape
-// match can raise a review candidate without asserting that the models agree.
-function alignComparisonItems(left, right, identity, name, similar) {
-  const available = new Set(right);
-  const pending = new Set(left);
-  const pairs = [];
-  for (const keyFor of [identity, name]) {
-    const byKey = items => {
-      const groups = new Map();
-      for (const item of items) {
-        const key = keyFor(item);
-        if (!key) continue;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(item);
-      }
-      return groups;
-    };
-    const candidates = byKey(available);
-    for (const [key, items] of byKey(pending)) {
-      const matches = candidates.get(key);
-      if (items.length !== 1 || matches?.length !== 1) continue;
-      const [a] = items;
-      const [b] = matches;
-      pairs.push({ left: a, right: b });
-      pending.delete(a);
-      available.delete(b);
-    }
-  }
-  const claimed = new Set();
-  for (const item of pending) {
-    const candidates = [...available].filter(other => name(item) === name(other) || similar(item, other));
-    candidates.forEach(candidate => claimed.add(candidate));
-    pairs.push({ left: item, candidates });
-  }
-  for (const item of available) if (!claimed.has(item)) pairs.push({ right: item });
-  return pairs;
+function comparisonMatchesTable(reference, comparison, matches, kind, editable) {
+  const assigned = new Set(matches.values());
+  const byId = new Map(comparison.map(item => [item.id, item]));
+  const singular = kind === "layers" ? "layer" : "domain";
+  const rows = reference.map(item => {
+    const selected = matches.get(item.id);
+    const equivalent = editable
+      ? `<select class="field-select" data-match-reference="${esc(item.id)}" aria-label="${esc(`Comparison ${singular} for ${item.name}`)}">
+          <option value="">No equivalent</option>
+          ${comparison.map(candidate => `<option value="${esc(candidate.id)}"${selected === candidate.id ? " selected" : ""}${selected !== candidate.id && assigned.has(candidate.id) ? " disabled" : ""}>${esc(candidate.name)}</option>`).join("")}
+        </select>`
+      : esc(byId.get(selected)?.name ?? "No equivalent");
+    return `<tr><th scope="row">${esc(item.name)}</th><td>${equivalent}</td></tr>`;
+  }).join("");
+  const unmatched = comparison.filter(item => !assigned.has(item.id));
+  return `<table class="comparison-matches">
+    <thead><tr><th scope="col">Reference version</th><th scope="col">Comparison version</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="2">No ${kind} in the reference version.</td></tr>`}</tbody>
+  </table>
+  ${unmatched.length ? `<p class="comparison-note">Unmatched in the comparison version</p><ul class="comparison-unmatched">${unmatched.map(item => `<li>${esc(item.name)}</li>`).join("")}</ul>` : ""}`;
 }
 
-function outputShapeMatches(a, b) {
-  const columns = new Set(a.table.columns.map(field => comparisonName(field.name)));
-  const shared = b.table.columns.filter(field => columns.has(comparisonName(field.name))).length;
-  return shared >= 2 && shared / Math.max(columns.size, b.table.columns.length) >= .6;
-}
-
-function alignComparisonGroups(left, right, manual) {
-  const reserved = [new Set(), new Set()];
-  for (const group of manual) {
-    group.forEach((items, side) => items.forEach(item => reserved[side].add(item.key)));
+function comparisonPairs(reference, comparison, matches) {
+  const rightById = new Map(comparison.map(item => [item.id, item]));
+  if (!matches) {
+    matches = new Map(reference.filter(item => rightById.has(item.id)).map(item => [item.id, item.id]));
+    const assigned = new Set(matches.values());
+    for (const [left, right] of defaultComparisonMatches(
+      reference.filter(item => !matches.has(item.id)), comparison.filter(item => !assigned.has(item.id))
+    )) matches.set(left, right);
   }
-  const pairs = alignComparisonItems(
-    left.filter(item => !reserved[0].has(item.key)),
-    right.filter(item => !reserved[1].has(item.key)),
-    item => item.key,
-    item => JSON.stringify([item.kind, comparisonName(item.name)]),
-    (a, b) => a.kind === b.kind && a.outputs.some(output =>
-      b.outputs.some(other => comparisonName(output.table.name) === comparisonName(other.table.name) || outputShapeMatches(output, other)))
-  );
+  const assigned = new Set(matches.values());
   return [
-    ...manual.map(group => ({ groups: group, manual: true, review: [] })),
-    ...pairs.map(({ left, right, candidates }) => ({
-      groups: [left ? [left] : [], right ? [right] : []], review: candidates ?? [],
-    })),
+    ...reference.map(item => [item, rightById.get(matches.get(item.id))]),
+    ...comparison.filter(item => !assigned.has(item.id)).map(item => [undefined, item])
   ];
 }
 
-function compareProductGraphs(entries, groups, graphCache) {
-  const outputs = groups.map(side => side.flatMap(product => product.outputs));
-  const graphs = outputs.map((side, index) => {
-    const key = JSON.stringify(side.map(entry => entry.key));
-    if (!graphCache[index].has(key)) graphCache[index].set(key, comparisonGraph(entries[index], side));
-    return graphCache[index].get(key);
+function comparisonSources(snapshot) {
+  const containers = new Map([...snapshot.domains, ...(snapshot.data_products ?? []), ...(snapshot.use_cases ?? [])]
+    .map(container => [container.id, container]));
+  return refs => [...new Set((refs ?? []).map(ref => {
+    const container = containers.get(ref.domain_id);
+    const table = container?.layers?.[ref.layer]?.tables.find(item => item.id === ref.table_id);
+    const column = table?.columns.find(item => item.id === ref.column_id);
+    const layer = snapshot.layer_names?.[ref.layer] ?? defaultLayerLabels[ref.layer] ?? ref.layer;
+    return [container?.name ?? ref.domain_id, layer, table?.name ?? ref.table_id, column?.name ?? ref.column_id]
+      .filter(Boolean).join(" / ");
+  }))].sort().join("\n");
+}
+
+function comparisonKeys(column) {
+  return [["pk", "Primary key"], ["fk", "Foreign key"], ["cde", "Critical data element"]]
+    .filter(([key]) => column[key]).map(([, label]) => label).join(", ");
+}
+
+function comparisonColumnFields(column, sources) {
+  if (!column) return [];
+  return [
+    ["Name", column.name], ["Data type", column.type], ["Flags", comparisonKeys(column)],
+    ["Nullable", column.nullable == null ? "" : column.nullable ? "Yes" : "No"],
+    ["Description", column.description], ["Source tables", sources(column.source_tables)],
+    ["Source columns", sources(column.source_columns)], ["Transformation", column.transformation_applied],
+    ["Transformation SQL", column.transformation_sql]
+  ];
+}
+
+function comparisonFields(left, right) {
+  const labels = new Map([...left, ...right]);
+  const before = new Map(left), after = new Map(right);
+  return [...labels.keys()].map(label => {
+    const reference = String(before.get(label) ?? "");
+    const comparison = String(after.get(label) ?? "");
+    return { label, reference, comparison, changed: reference !== comparison };
   });
-  const pairs = alignComparisonItems(
-    [...graphs[0].nodes.values()], [...graphs[1].nodes.values()],
-    entry => JSON.stringify([comparisonLayerKind(entry.layer), entry.table.id]),
-    entry => JSON.stringify([comparisonLayerKind(entry.layer), comparisonName(entry.table.name)]),
-    (a, b) => comparisonLayerKind(a.layer) === comparisonLayerKind(b.layer) && outputShapeMatches(a, b)
-  );
-  const matched = [new Map(), new Map()];
-  for (const [index, pair] of pairs.entries()) {
-    if (!pair.left || !pair.right) continue;
-    matched[0].set(pair.left.key, index);
-    matched[1].set(pair.right.key, index);
+}
+
+function comparisonModels(snapshot, domain, layer) {
+  if (!domain || !layer) return [];
+  if (layer.id === "gold" || layer.id === "use_case") {
+    const products = (snapshot.data_products ?? []).filter(product => product.domain_ids.includes(domain.id));
+    if (layer.id === "gold") return products;
+    const productIds = new Set(products.map(product => product.id));
+    return (snapshot.use_cases ?? []).filter(useCase => useCase.product_ids.some(id => productIds.has(id)));
   }
-  const outputKeys = outputs.map(items => new Set(items.map(item => item.key)));
-  const edgeId = (side, entry) => matched[side].get(entry.key) ?? `${side}:${entry.key}`;
-  for (const pair of pairs) {
-    const sides = [pair.left, pair.right];
-    pair.output = sides.some((entry, index) => entry && outputKeys[index].has(entry.key));
-    pair.affected = sides.map((entry, index) => entry ? graphs[index].impact.get(entry.key) : []);
-    pair.upstream = sides.map((entry, index) => entry ? graphs[index].edges.get(entry.key) : []);
-    pair.certainty = pair.candidates?.length ? "review" : pair.left && pair.right ? "matched" : pair.left ? "left" : "right";
-    if (pair.certainty !== "matched") continue;
-    const fields = comparisonFieldPairs(...entries, ...sides);
-    const delta = [];
-    const names = sortedComparison(sides[0].table.columns.map(field => comparisonName(field.name)));
-    const otherNames = sortedComparison(sides[1].table.columns.map(field => comparisonName(field.name)));
-    if (names !== otherNames) delta.push("Field coverage");
-    if (sortedComparison(comparisonKeys(pair.left.table).map(comparisonName))
-        !== sortedComparison(comparisonKeys(pair.right.table).map(comparisonName))) delta.push("Primary keys");
-    for (const label of ["Type", "Constraints", "Description", "Transformation", "Documented sources", "Unresolved references"]) {
-      if (fields.some(field => field.changes.includes(label))) delta.push(label);
+  return domain.layers?.[layer.id] ? [domain] : [];
+}
+
+function comparisonRelationships(model) {
+  const tables = new Map((model?.tables ?? []).map(table => [table.id, table]));
+  const endpoint = (tableId, columnId) => {
+    const table = tables.get(tableId);
+    const column = table?.columns.find(item => item.id === columnId);
+    return `${table?.name ?? tableId}.${column?.name ?? columnId ?? "?"}`;
+  };
+  return (model?.relationships ?? []).map(relation => {
+    const from = endpoint(relation.fromTable, relation.fromColumn);
+    const to = endpoint(relation.toTable, relation.toColumn);
+    const cardinality = relation.cardinality || "1 : N";
+    return cardinality !== "1 : N" && from > to ? `${to} → ${from} (${cardinality})` : `${from} → ${to} (${cardinality})`;
+  });
+}
+
+function comparisonState(left, right, changed) {
+  if (!left) return "Added";
+  if (!right) return "Removed";
+  return changed ? "Changed" : "Unchanged";
+}
+
+function compareModelScope(inventories, sources, domains, layers) {
+  const models = inventories.map((inventory, index) => comparisonModels(inventory.snapshot, domains[index], layers[index]));
+  const shared = layers.some(layer => layer?.id === "gold" || layer?.id === "use_case");
+  const modelPairs = !shared ? [models.map(side => side[0])] : comparisonPairs(...models);
+  // A domain layer can be explicitly mapped to an output layer with several models.
+  const mixed = shared && layers.every(Boolean) && layers.some(layer => !["gold", "use_case"].includes(layer.id));
+  const groups = mixed ? [models] : modelPairs.map(pair => pair.map(model => model ? [model] : []));
+  const tables = [];
+  const relationships = [[], []];
+  groups.forEach(group => {
+    const items = group.map((containers, index) => containers.flatMap(container => {
+      const model = container.layers?.[layers[index]?.id];
+      relationships[index].push(...comparisonRelationships(model).map(name => shared ? `${container.name} / ${name}` : name));
+      return (model?.tables ?? []).map(table => ({ ...table, id: mixed ? JSON.stringify([container.id, table.id]) : table.id, container: shared ? container.name : "", containerId: container.id, layerId: layers[index].id, tableId: table.id }));
+    }));
+    for (const [left, right] of comparisonPairs(...items)) {
+      const fields = comparisonFields(...[left, right].map(table => table ? [
+        ["Name", table.name], ["Description", table.description], ["Source system", table.source_system]
+      ] : []));
+      const columns = comparisonPairs(left?.columns ?? [], right?.columns ?? []).map(([reference, comparison]) => {
+        const fields = comparisonFields(comparisonColumnFields(reference, sources[0]), comparisonColumnFields(comparison, sources[1]));
+        return { reference, comparison, fields, status: comparisonState(reference, comparison, fields.some(field => field.changed)) };
+      });
+      const status = comparisonState(left, right, fields.some(field => field.changed) || columns.some(column => column.status !== "Unchanged"));
+      tables.push({ reference: left, comparison: right, fields, columns, status });
     }
-    if (sortedComparison(pair.upstream[0].map(entry => edgeId(0, entry)))
-        !== sortedComparison(pair.upstream[1].map(entry => edgeId(1, entry)))) delta.push("Upstream paths");
-    const relationshipSignature = entry => {
-      const names = new Map(entry.model.tables.map(table => [table.id, table]));
-      const endpoint = (tableId, fieldId) => {
-        const table = names.get(tableId);
-        return [tableId === entry.table.id ? "(this table)" : comparisonName(table?.name),
-          comparisonName(table?.columns.find(field => field.id === fieldId)?.name)];
-      };
-      return sortedComparison(entry.model.relationships.filter(rel => rel.fromTable === entry.table.id || rel.toTable === entry.table.id)
-        .map(rel => JSON.stringify([endpoint(rel.fromTable, rel.fromColumn), endpoint(rel.toTable, rel.toColumn), rel.cardinality])));
-    };
-    if (relationshipSignature(pair.left) !== relationshipSignature(pair.right)) delta.push("Relationships");
-    if (comparisonName(pair.left.table.name) !== comparisonName(pair.right.table.name)) delta.push("Table name");
-    if (comparisonName(pair.left.layerName) !== comparisonName(pair.right.layerName)) delta.push("Layer label");
-    const broken = graphs.some((graph, index) => graph.unresolved.has(sides[index].key));
-    const noContractKey = pair.output && sides.some(entry => !comparisonKeys(entry.table).length);
-    const noRecordedSources = pair.output && sides.some((entry, index) => entry.layer === "gold" && !pair.upstream[index].length);
-    pair.delta = delta;
-    pair.certainty = broken || ((noContractKey || noRecordedSources) && !delta.length) ? "review" : delta.length ? "changed" : "common";
-    pair.note = [
-      broken ? "Some source references could not be resolved." : "",
-      noContractKey ? "A primary key is missing from at least one output." : "",
-      noRecordedSources ? "At least one published output has no recorded sources." : "",
-    ].filter(Boolean).join(" ");
+  });
+  const [before, after] = relationships.map(items => new Set(items));
+  return {
+    domains, layers, tables,
+    removedRelationships: [...before].filter(item => !after.has(item)),
+    addedRelationships: [...after].filter(item => !before.has(item))
+  };
+}
+
+function buildComparisonResults({ inventories, matches }) {
+  const sources = inventories.map(({ snapshot }) => comparisonSources(snapshot));
+  const domains = comparisonPairs(...inventories.map(item => item.domains), matches.domains);
+  const layers = comparisonPairs(...inventories.map(item => item.layers), matches.layers);
+  const scopes = [];
+  const groups = domains.map(pair => ({
+    pair,
+    scopes: layers.map(layerPair => {
+      const scope = compareModelScope(inventories, sources, pair, layerPair);
+      scope.index = scopes.push(scope) - 1;
+      return scope;
+    })
+  }));
+  return { groups, scopes, layers };
+}
+
+const comparisonStatuses = ["Unchanged", "Changed", "Added", "Removed"];
+const comparisonCounts = items => Object.fromEntries(comparisonStatuses.map(status =>
+  [status, items.filter(item => item.status === status).length]
+));
+const comparisonCountsMarkup = counts => `<span class="comparison-counts">${comparisonStatuses.map(status =>
+  `<span data-status="${status}"><strong>${counts[status]}</strong> ${status.toLowerCase()}</span>`
+).join("")}</span>`;
+const comparisonPairLabel = ([left, right]) => left?.name === right?.name
+  ? left.name
+  : `${left?.name ?? "No equivalent"} → ${right?.name ?? "No equivalent"}`;
+const comparisonStatusMarkup = status => `<span class="comparison-state" data-status="${status}">${status}</span>`;
+
+function comparisonResultsMarkup(results, selectedScope) {
+  const totals = comparisonCounts(results.scopes.flatMap(scope => scope.tables));
+  const matched = pairs => pairs.filter(pair => pair.every(Boolean)).length;
+  return `<div class="comparison-section-heading"><h3 tabindex="-1">Version comparison</h3>
+    <button type="button" class="button button-outline" data-comparison-step="review">Review matches</button></div>
+    <p class="comparison-note">${matched(results.groups.map(group => group.pair))} matched domains · ${matched(results.layers)} matched layers</p>
+    <h4>Tables across domain and layer groups</h4>
+    ${comparisonCountsMarkup(totals)}
+    <p class="comparison-note">Tables and columns are paired by ID first, then by unique exact name regardless of case. Shared output tables appear in each associated domain.</p>
+    ${results.groups.map(({ pair, scopes }) => `<details class="comparison-domain"${scopes.some(scope => scope.index === selectedScope) ? " open" : ""}>
+      <summary><strong>${esc(comparisonPairLabel(pair))}</strong>${comparisonCountsMarkup(comparisonCounts(scopes.flatMap(scope => scope.tables)))}</summary>
+      ${scopes.map(scope => `<button type="button" class="comparison-scope" data-comparison-scope="${scope.index}">
+        <span>${esc(comparisonPairLabel(scope.layers))}${scope.addedRelationships.length || scope.removedRelationships.length
+          ? `<small>Relationships · +${scope.addedRelationships.length} / −${scope.removedRelationships.length}</small>` : ""}</span>
+        ${comparisonCountsMarkup(comparisonCounts(scope.tables))}
+      </button>`).join("")}
+    </details>`).join("") || '<p class="comparison-note">Neither version has domains.</p>'}`;
+}
+
+function comparisonSideTable(rows, labels) {
+  return `<table class="comparison-matches comparison-detail-table">
+    <thead><tr>${labels.map(label => `<th scope="col">${esc(label)}</th>`).join("")}</tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+function comparisonFieldMarkup(fields) {
+  return comparisonSideTable(fields.map(({ label, reference, comparison, changed }) => `<tr${changed ? ' class="comparison-difference"' : ""}>
+    <th scope="row">${esc(label)}${changed ? '<small>Changed</small>' : ""}</th>
+    <td>${esc(reference || "—")}</td><td>${esc(comparison || "—")}</td>
+  </tr>`).join(""), ["Property", "Reference version", "Comparison version"]);
+}
+
+function comparisonScopeMarkup(scope) {
+  const tableName = table => table ? esc([table.container, table.name].filter(Boolean).join(" / ")) : "—";
+  return `<button type="button" class="button button-outline" data-comparison-step="results">← Overview</button>
+    <h3 tabindex="-1">${esc(comparisonPairLabel(scope.domains))} / ${esc(comparisonPairLabel(scope.layers))}</h3>
+    ${comparisonCountsMarkup(comparisonCounts(scope.tables))}
+    ${scope.tables.length ? comparisonSideTable(scope.tables.map((table, index) => `<tr>
+      <td>${tableName(table.reference)}</td><td>${tableName(table.comparison)}</td>
+      <td>${comparisonStatusMarkup(table.status)}</td>
+      <td><button type="button" class="button button-outline" data-comparison-table="${index}" aria-label="${esc(`Compare columns in ${table.reference?.name ?? table.comparison.name}`)}">Compare columns</button></td>
+    </tr>`).join(""), ["Reference table", "Comparison table", "Status", "Columns"]) : '<p class="comparison-note">No tables in this domain and layer group.</p>'}
+    ${scope.removedRelationships.length || scope.addedRelationships.length ? `<h4>Relationship changes</h4>${
+      comparisonSideTable([...scope.removedRelationships.map(name => ["Removed", name]), ...scope.addedRelationships.map(name => ["Added", name])]
+        .map(([status, name]) => `<tr><th scope="row">${esc(name)}</th><td>${comparisonStatusMarkup(status)}</td></tr>`).join(""), ["Relationship", "Status"])
+    }` : ""}`;
+}
+
+function comparisonTableMarkup(scope, table) {
+  const field = column => column ? esc([column.name, column.type, comparisonKeys(column)].filter(Boolean).join(" · ")) : "—";
+  return `<button type="button" class="button button-outline" data-comparison-scope="${scope.index}">← Tables</button>
+    <h3 tabindex="-1">${esc(comparisonPairLabel([table.reference, table.comparison]))}</h3>
+    <p class="comparison-note">${esc(comparisonPairLabel(scope.domains))} / ${esc(comparisonPairLabel(scope.layers))}</p>
+    <details class="comparison-metadata"><summary>Table properties</summary>${comparisonFieldMarkup(table.fields)}</details>
+    <h4>Columns</h4>
+    ${comparisonCountsMarkup(comparisonCounts(table.columns))}
+    ${table.columns.length ? comparisonSideTable(table.columns.map(({ reference, comparison, status }, index) => `<tr>
+      <td>${field(reference)}</td><td>${field(comparison)}</td><td>${comparisonStatusMarkup(status)}</td>
+      <td><button type="button" class="button button-outline" data-comparison-column="${index}" aria-label="${esc(`Compare ${reference?.name ?? comparison.name}`)}">Details</button></td>
+    </tr>`).join(""), ["Reference column", "Comparison column", "Status", "Properties"]) : '<p class="comparison-note">No columns in this table.</p>'}`;
+}
+
+function comparisonLineageKey(container, layer, table, column = null) {
+  return JSON.stringify([container, layer, table, column]);
+}
+
+function comparisonLineageGraph({ snapshot }) {
+  const labels = { ...defaultLayerLabels, ...snapshot.layer_names };
+  const containers = [...snapshot.domains, ...(snapshot.data_products ?? []), ...(snapshot.use_cases ?? [])];
+  const domainNames = new Map(snapshot.domains.map(domain => [domain.id, domain.name]));
+  const products = new Map((snapshot.data_products ?? []).map(product => [product.id, product]));
+  const nodes = new Map();
+  const upstream = new Map();
+  const downstream = new Map();
+  const add = (index, key, edge) => {
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(edge);
+  };
+  for (const container of containers) {
+    const domainIds = container.domain_ids ?? container.product_ids?.flatMap(id => products.get(id)?.domain_ids ?? []) ?? [container.id];
+    const domains = [...new Set(domainIds.map(id => domainNames.get(id)).filter(Boolean))];
+    for (const [layer, model] of Object.entries(container.layers ?? {})) {
+      for (const table of model.tables) {
+        const tableKey = comparisonLineageKey(container.id, layer, table.id);
+        const base = { domain: container.name, domains, layer: labels[layer] ?? layer, table, tableKey };
+        nodes.set(tableKey, { ...base, key: tableKey });
+        for (const column of table.columns) {
+          const key = comparisonLineageKey(container.id, layer, table.id, column.id);
+          nodes.set(key, { ...base, column, key });
+        }
+      }
+    }
   }
-  return { pairs, graphs, outputs };
+  const referenceKey = ref => comparisonLineageKey(ref.domain_id, ref.layer, ref.table_id, ref.column_id);
+  const tableReferenceKey = ref => comparisonLineageKey(ref.domain_id, ref.layer, ref.table_id);
+  for (const target of nodes.values()) {
+    if (!target.column) continue;
+    const refs = target.column.source_columns ?? [];
+    const referencedTables = new Set(refs.map(tableReferenceKey));
+    const tableRefs = (target.column.source_tables ?? []).filter(ref => !referencedTables.has(tableReferenceKey(ref)));
+    const seen = new Set();
+    for (const ref of [...refs, ...tableRefs]) {
+      const key = referenceKey(ref);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const source = nodes.get(key) ?? { key, unresolved: true, domain: containers.find(item => item.id === ref.domain_id)?.name ?? ref.domain_id,
+        layer: labels[ref.layer] ?? ref.layer, table: { name: ref.table_id }, column: ref.column_id ? { name: ref.column_id } : null };
+      const edge = { source, target, tableOnly: !ref.column_id };
+      add(upstream, target.key, edge);
+      add(downstream, source.key, edge);
+    }
+  }
+  return { nodes, upstream, downstream };
 }
 
-const comparisonBuckets = {
-  changed: "Changed", common: "Common", left: "Reference only", right: "Comparison only", review: "Needs review",
-};
-
-function comparisonBucketCounts(pairs) {
-  return Object.keys(comparisonBuckets).map(key => [key, pairs.filter(pair => pair.certainty === key).length]);
+function traceComparisonLineage(graph, root, direction) {
+  if (!root) return [];
+  const upstream = direction === "upstream";
+  const queue = [{ node: root, depth: 0 }];
+  const visited = new Set([root.key]);
+  const edges = new Map();
+  for (let index = 0; index < queue.length; index++) {
+    const { node, depth } = queue[index];
+    const next = upstream ? graph.upstream.get(node.key) ?? [] : [
+      ...(graph.downstream.get(node.key) ?? []), ...(graph.downstream.get(node.tableKey) ?? [])
+    ];
+    for (const edge of next) {
+      if (!edges.has(edge)) edges.set(edge, { ...edge, depth: depth + 1 });
+      const neighbor = upstream ? edge.source : edge.target;
+      if (edge.tableOnly || neighbor.unresolved || visited.has(neighbor.key)) continue;
+      visited.add(neighbor.key);
+      queue.push({ node: neighbor, depth: depth + 1 });
+    }
+  }
+  return [...edges.values()];
 }
 
-function comparisonGroupTitle(group) {
-  return group.groups.map(side => side.map(item => item.name).join(" + ") || "—").join(" ↔ ");
+function comparisonLineageIdentities(results) {
+  const candidates = [new Map(), new Map()];
+  const add = (left, right) => {
+    for (const [index, key, other] of [[0, left, right], [1, right, left]]) {
+      if (!candidates[index].has(key)) candidates[index].set(key, new Set());
+      candidates[index].get(key).add(other);
+    }
+  };
+  const keyFor = (table, column) => comparisonLineageKey(table.containerId, table.layerId, table.tableId, column?.id);
+  for (const scope of results.scopes) {
+    for (const table of scope.tables) {
+      if (!table.reference || !table.comparison) continue;
+      add(keyFor(table.reference), keyFor(table.comparison));
+      for (const column of table.columns) {
+        if (column.reference && column.comparison) add(keyFor(table.reference, column.reference), keyFor(table.comparison, column.comparison));
+      }
+    }
+  }
+  const identities = [new Map(), new Map()];
+  for (const [left, counterparts] of candidates[0]) {
+    if (counterparts.size !== 1) continue;
+    const [right] = counterparts;
+    if (candidates[1].get(right)?.size !== 1) continue;
+    const id = identities[0].size;
+    identities[0].set(left, id);
+    identities[1].set(right, id);
+  }
+  return identities;
+}
+
+function comparisonLineageNodeMarkup(node) {
+  const source = node.table.source_system;
+  return `<div class="comparison-lineage-node">
+    <small>${esc([node.domain, node.layer].filter(Boolean).join(" / "))}</small>
+    <strong>${esc([node.table.name, node.column?.name].filter(Boolean).join("."))}</strong>
+    ${node.column?.type ? `<span>${esc(node.column.type)}</span>` : ""}
+    ${node.domains?.length && !node.domains.includes(node.domain) ? `<small>Domains · ${esc(node.domains.join(", "))}</small>` : ""}
+    ${source ? `<small>Source system · ${esc(source)}</small>` : ""}
+    ${node.unresolved ? '<small>Reference unavailable</small>' : ""}
+    ${node.column?.transformation_applied || node.column?.transformation_sql ? `<details><summary>Transformation</summary>
+      ${node.column.transformation_applied ? `<p>${esc(node.column.transformation_applied)}</p>` : ""}
+      ${node.column.transformation_sql ? `<pre>${esc(node.column.transformation_sql)}</pre>` : ""}</details>` : ""}
+  </div>`;
+}
+
+function comparisonLineageEdgeMarkup(edge) {
+  return edge ? `<div class="comparison-lineage-edge">
+    ${comparisonLineageNodeMarkup(edge.source)}
+    <span class="comparison-lineage-arrow" aria-label="flows to">${edge.tableOnly ? "⇢" : "→"}</span>
+    ${comparisonLineageNodeMarkup(edge.target)}
+    ${edge.tableOnly ? '<small class="comparison-lineage-edge-note">Table-level reference</small>' : ""}
+  </div>` : '<span class="comparison-note">—</span>';
+}
+
+function comparisonLineageRoutes(graphs, roots, identities, direction) {
+  const pairs = new Map();
+  graphs.forEach((graph, index) => {
+    const identify = node => node.key === roots[index]?.key && roots.every(Boolean)
+      ? "selected"
+      : identities[index].get(node.key) ?? [index, node.key];
+    for (const edge of traceComparisonLineage(graph, roots[index], direction)) {
+      const key = JSON.stringify([identify(edge.source), identify(edge.target), edge.tableOnly]);
+      if (!pairs.has(key)) pairs.set(key, []);
+      pairs.get(key)[index] = edge;
+    }
+  });
+  const describe = node => [node.table.name, node.table.source_system ?? "",
+    node.column?.name, node.column?.type, node.column?.transformation_applied ?? "", node.column?.transformation_sql ?? ""];
+  return [...pairs.values()].map(([left, right]) => ({
+    left, right, depth: Math.min(left?.depth ?? Infinity, right?.depth ?? Infinity),
+    status: comparisonState(left, right, !!left && !!right &&
+      JSON.stringify([describe(left.source), describe(left.target)]) !== JSON.stringify([describe(right.source), describe(right.target)]))
+  })).sort((a, b) => a.depth - b.depth || (a.left ?? a.right).source.domain.localeCompare((b.left ?? b.right).source.domain));
+}
+
+function comparisonLineageMarkup(current, table, column, versionNames) {
+  current.lineageGraphs ??= current.inventories.map(comparisonLineageGraph);
+  current.lineageIdentities ??= comparisonLineageIdentities(current.results);
+  const roots = ["reference", "comparison"].map((side, index) => {
+    const parent = table[side], field = column[side];
+    return parent && field ? current.lineageGraphs[index].nodes.get(comparisonLineageKey(parent.containerId, parent.layerId, parent.tableId, field.id)) : null;
+  });
+  const header = `<div class="comparison-lineage-pair">${versionNames.map(name => `<strong>${esc(name)}</strong>`).join("")}</div>`;
+  const domains = new Set();
+  const systems = new Set();
+  const directions = ["upstream", "downstream"].map(direction => {
+    const rows = comparisonLineageRoutes(current.lineageGraphs, roots, current.lineageIdentities, direction);
+    const hops = new Map();
+    for (const { left, right, status, depth } of rows) {
+      if (!hops.has(depth)) hops.set(depth, []);
+      const endpoints = [left, right].filter(Boolean).flatMap(edge => [edge.source, edge.target]).map(node => {
+        const names = node.domains?.length ? node.domains : [node.domain];
+        names.filter(Boolean).forEach(name => domains.add(name));
+        if (node.table.source_system) systems.add(node.table.source_system);
+        return [names, node.table.source_system ?? ""];
+      });
+      hops.get(depth).push(`<div class="comparison-lineage-route" data-lineage-endpoints="${esc(JSON.stringify(endpoints))}">
+        ${comparisonStatusMarkup(status)}
+        <div class="comparison-lineage-pair">${comparisonLineageEdgeMarkup(left)}${comparisonLineageEdgeMarkup(right)}</div>
+      </div>`);
+    }
+    return `<section class="comparison-lineage-direction"><h4>${direction === "upstream" ? "Upstream sources" : "Downstream consumers"}</h4>
+      ${[...hops].map(([hop, entries]) => `<div class="comparison-lineage-hop">
+        <h5>${hop === 1 ? "Direct connections" : `Hop ${hop}`}</h5>${entries.join("")}
+      </div>`).join("") || '<p class="comparison-note">No recorded connections in either version.</p>'}</section>`;
+  });
+  const filter = (values, id, label, empty) => values.size ? `<label>${label}
+    <select class="field-select" id="${id}" data-lineage-filter><option value="">${empty}</option>
+      ${[...values].sort((a, b) => a.localeCompare(b)).map(value => `<option>${esc(value)}</option>`).join("")}
+    </select></label>` : "";
+  return `<button type="button" class="button button-outline" data-comparison-step="column">← Column details</button>
+    <h3 tabindex="-1">Compare lineage</h3>
+    <p class="comparison-note">Follow recorded flows from source to consumer. Connections are aligned by the matched domains, layers, tables, and columns. Dashed arrows indicate table-level references.</p>
+    <div class="comparison-lineage-filters">
+      ${filter(domains, "comparison-lineage-domain", "Domain", "All domains")}
+      ${filter(systems, "comparison-lineage-source", "Source system", "All source systems")}
+    </div>
+    ${header}
+    <div class="comparison-lineage-pair comparison-lineage-focus">${roots.map(root => root ? comparisonLineageNodeMarkup(root) : '<span class="comparison-note">Column absent in this version</span>').join("")}</div>
+    ${directions.join("")}<p class="comparison-note" data-lineage-empty hidden>No connections match these filters.</p>`;
 }
 
 function initializeVersionComparison() {
   const dialog = $("#version-comparison");
   const trigger = $("#show-compare");
-  const versionSelectors = [$("#compare-left-version"), $("#compare-right-version")];
-  const tableSelectors = [$("#compare-left-table"), $("#compare-right-table")];
+  const selectors = [$("#compare-left-version"), $("#compare-right-version")];
   const status = $("#comparison-status");
   const content = $("#comparison-content");
-  let snapshots = [];
+  const drafts = new Map();
   let request;
-  let confirmed = false;
-  const cache = new Map();
+  let current;
 
-  const tablePicker = $("#comparison-table-picker");
-  let returnGroup = null;
-
-  let inventories = [];
-  let manualGroups = [];
-  let manualOutputs = new Map();
-
-  function alignmentPicker(items, attribute, label) {
-    return `<fieldset class="comparison-choices"><legend>${label}</legend>${items.length ? items.map(item =>
-      `<label><input type="checkbox" ${attribute} value="${esc(item.key)}"> ${esc(item.name)}</label>`
-    ).join("") : '<p class="comparison-note">No available items.</p>'}</fieldset>`;
-  }
-
-  function comparisonRowEvidence(pair, index) {
-    const label = entry => entry ? comparisonTableLabel(entry) : "—";
-    const sides = [pair.left, pair.right];
-    const evidence = sides.map((entry, side) => {
-      if (!entry) return '<div class="comparison-note">No aligned table</div>';
-      const upstream = pair.upstream[side];
-      const affected = pair.affected[side];
-      return `<div><strong>${esc(label(entry))}</strong>
-        <p>Primary key · ${esc(comparisonKeys(entry.table).join(", ") || "Undocumented")} · ${entry.table.columns.length} fields</p>
-        <p>Direct sources · ${esc(upstream.map(label).join(", ") || "None recorded")}</p>
-        <p>Affected outputs · ${esc(affected.map(label).join(", ") || "None recorded")}</p>
-        <details><summary>Field inventory</summary><ul>${entry.table.columns.map(field => `<li>${esc(field.name)}${field.type ? ` · ${esc(field.type)}` : ""}</li>`).join("")}</ul></details>
-      </div>`;
-    });
-    return `<details class="comparison-model" data-comparison-model="${index}"><summary><span>${esc(sides.map(entry => entry?.table.name ?? "—").join(" ↔ "))}</span><small>${esc(pair.delta?.join(" · ") || pair.note || comparisonBuckets[pair.certainty])}</small></summary>
-      <div class="comparison-model-body"><div class="comparison-columns">${evidence.join("")}</div>
-      ${pair.note && pair.delta?.length ? `<p class="comparison-note">${esc(pair.note)}</p>` : ""}
-      ${pair.candidates?.length ? `<p class="comparison-note">Possible matches · ${esc(pair.candidates.map(label).join(", "))}</p>` : ""}
-      <button type="button" class="mini-button" data-model-detail="${index}">${pair.left && pair.right ? "Compare fields and SQL" : "Choose a counterpart"}</button></div></details>`;
-  }
-
-  function outputAlignmentMarkup(model, key) {
-    const manual = manualOutputs.get(key) ?? [];
-    const used = [new Set(), new Set()];
-    for (const group of manual) group.forEach((side, index) => side.forEach(entry => used[index].add(entry.key)));
-    const descriptions = manual.map((group, index) => `<details class="comparison-model" open>
-      <summary><span>${esc(group.map(side => side.map(entry => entry.table.name).join(" + ")).join(" ↔ "))}</span><small>Manually grouped outputs</small></summary>
-      <div class="comparison-model-body"><div class="comparison-columns">${group.map(side => `<ul>${side.map(entry =>
-        `<li>${esc(comparisonTableLabel(entry))} · ${entry.table.columns.length} fields · Key ${esc(comparisonKeys(entry.table).join(", ") || "undocumented")}</li>`
-      ).join("")}</ul>`).join("")}</div><button type="button" class="mini-button" data-remove-output-group="${index}">Clear output grouping</button></div></details>`).join("");
-    const candidates = model.outputs.map((side, index) => side.filter(entry => !used[index].has(entry.key))
-      .map(entry => ({ key: entry.key, name: comparisonTableLabel(entry) })));
-    const editor = candidates.every(side => side.length) ? `<details class="comparison-align"><summary>Align outputs that were split or combined</summary>
-      <p class="comparison-note">Select one or more outputs on each side. Grouped outputs retain their individual field and lineage records.</p>
-      <div class="comparison-columns">${alignmentPicker(candidates[0], "data-left-output", "Reference outputs")}${alignmentPicker(candidates[1], "data-right-output", "Comparison outputs")}</div>
-      <button type="button" class="button button-outline" data-align-outputs>Group selected outputs</button><span class="comparison-note" data-alignment-feedback role="status"></span></details>` : "";
-    return descriptions + editor;
-  }
-
-  function renderBriefing(openKey = null) {
-    if (snapshots.length !== 2) return;
-    tablePicker.hidden = true;
-    const groups = alignComparisonGroups(...inventories, manualGroups);
-    const graphCache = [new Map(), new Map()];
-    const models = groups.map(group => compareProductGraphs(snapshots, group.groups, graphCache));
-    const changed = new Map();
-    const groupKeys = groups.map(group => JSON.stringify(group.groups.map(side => side.map(item => item.key))));
-    for (const [index, model] of models.entries()) {
-      if (!groups[index].groups.every(side => side.length)) continue;
-      for (const [rowIndex, pair] of model.pairs.entries()) {
-        if (!pair.delta?.length || !pair.left || !pair.right) continue;
-        const key = JSON.stringify([pair.left.key, pair.right.key]);
-        if (!changed.has(key)) changed.set(key, { pair, index, rowIndex, affected: [new Set(), new Set()] });
-        const item = changed.get(key);
-        pair.affected.forEach((side, i) => side.forEach(output => item.affected[i].add(output.key)));
-      }
+  function renderStep(step, focus = false) {
+    current.step = step;
+    const [reference, comparison] = current.inventories;
+    const table = (kind, editable) => comparisonMatchesTable(reference[kind], comparison[kind], current.matches[kind], kind, editable);
+    if (["results", "scope", "table", "column", "lineage"].includes(step)) {
+      current.results ??= buildComparisonResults(current);
+      const scope = current.results.scopes[current.scope];
+      const selectedTable = scope?.tables[current.table];
+      const column = selectedTable?.columns[current.column];
+      let markup;
+      if (step === "results") markup = comparisonResultsMarkup(current.results, current.scope);
+      else if (step === "scope") markup = comparisonScopeMarkup(scope);
+      else if (step === "table") markup = comparisonTableMarkup(scope, selectedTable);
+      else if (step === "lineage") markup = comparisonLineageMarkup(current, selectedTable, column, selectors.map(selector =>
+        state.versions.find(version => version.id === selector.value)?.name ?? selector.selectedOptions[0].textContent
+      ));
+      else markup = `<button type="button" class="button button-outline" data-comparison-table="${current.table}">← Columns</button>
+        <h3 tabindex="-1">${esc(comparisonPairLabel([column.reference, column.comparison]))}</h3>
+        <p class="comparison-note">${esc(comparisonPairLabel([selectedTable.reference, selectedTable.comparison]))} · ${column.status}</p>
+        <button type="button" class="button button-primary" data-comparison-step="lineage">Compare lineage</button>
+        ${comparisonFieldMarkup(column.fields)}`;
+      content.innerHTML = `<section class="comparison-section comparison-results">${markup}</section>`;
+    } else if (step === "review") {
+      content.innerHTML = `<section class="comparison-section">
+        <h3 tabindex="-1">Review matches</h3>
+        <div class="comparison-section-heading"><h4>Layers</h4><button type="button" class="button button-outline" data-comparison-step="layers">Edit layers</button></div>
+        ${table("layers", false)}
+        <div class="comparison-section-heading"><h4>Domains</h4><button type="button" class="button button-outline" data-comparison-step="domains">Edit domains</button></div>
+        ${table("domains", false)}
+        <div class="comparison-navigation">
+          <button type="button" class="button button-primary" data-comparison-step="results">Compare matched versions</button>
+        </div>
+      </section>`;
+    } else {
+      const layers = step === "layers";
+      content.innerHTML = `<section class="comparison-section">
+        <h3 tabindex="-1">Match ${step}</h3>
+        <p class="comparison-note">Unique exact name matches are preselected regardless of case. Change any match or choose “No equivalent”.</p>
+        ${table(step, true)}
+        <div class="comparison-navigation">
+          ${layers ? "" : '<button type="button" class="button button-outline" data-comparison-step="layers">Back to layers</button>'}
+          <button type="button" class="button button-primary" data-comparison-step="${layers ? "domains" : "review"}">${layers ? "Continue to domains" : "Review matches"}</button>
+        </div>
+      </section>`;
     }
-    const topChanges = [...changed.values()].sort((a, b) =>
-      b.affected[0].size + b.affected[1].size - a.affected[0].size - a.affected[1].size);
-    const aligned = groups.filter(group => group.groups.every(side => side.length)).length;
-    const review = groups.filter(group => group.review.length).length;
-    const unmatched = groups.length - aligned - review;
-    const tradeoffs = [];
-    const pathChange = topChanges.find(({ pair }) => pair.delta.includes("Upstream paths"));
-    if (pathChange) {
-      tradeoffs.push({
-        index: pathChange.index, title: "Different upstream dependencies",
-        evidence: `${pathChange.pair.left.table.name} reaches ${pathChange.affected[0].size} reference and ${pathChange.affected[1].size} comparison outputs.`,
-        question: "Check whether the extra or alternate source provides needed coverage or adds another dependency to operate.",
-      });
-    }
-    const reuse = models.map((model, index) => ({
-      index,
-      counts: model.graphs.map((graph, side) => {
-        const roots = new Set(model.outputs[side].map(entry => entry.key));
-        return [...graph.impact].filter(([key, outputs]) => !roots.has(key) && outputs.length > 1).length;
-      }),
-    })).find(({ index, counts }) => groups[index].groups.every(side => side.length) && counts[0] !== counts[1]);
-    if (reuse) {
-      tradeoffs.push({
-        index: reuse.index, title: "Different patterns of upstream reuse",
-        evidence: `${reuse.counts[0]} reference and ${reuse.counts[1]} comparison upstream models feed multiple outputs in this group.`,
-        question: "Shared models can improve consistency and widen change impact. Check ownership and downstream tests before choosing a pattern.",
-      });
-    }
-    const contractChange = topChanges.find(({ pair }) => pair.output && pair.delta.some(label => ["Primary keys", "Field coverage", "Transformation"].includes(label)));
-    if (contractChange) {
-      tradeoffs.push({
-        index: contractChange.index, title: "Published contract needs reconciliation",
-        evidence: `${contractChange.pair.left.table.name} differs in ${contractChange.pair.delta.join(", ").toLowerCase()}.`,
-        question: "Verify what one row represents and reconcile representative records before treating the outputs as interchangeable.",
-      });
-    }
-    const bothSides = inventories.every(side => side.length);
-    status.textContent = "Read-only comparison of the two saved versions.";
-    content.innerHTML = `<div class="comparison-summary"><span>${aligned} aligned groups</span><span>${unmatched} one-sided groups</span><span>${review} groups need alignment review</span><span>${changed.size} changed aligned models</span></div>
-      <section class="comparison-section"><h3>Version briefing</h3>
-      <p class="comparison-note">Ranked by the number of distinct selected outputs each documented change reaches. Matching names and keys give reviewers a starting point. Validate business definitions and operational impact with the owning team.</p>
-      ${topChanges.length ? `<div class="comparison-briefing-list">${topChanges.slice(0, 6).map(({ pair, index, rowIndex, affected }) =>
-        `<button type="button" class="comparison-briefing-finding" data-open-comparison-group="${index}" data-open-comparison-model="${rowIndex}"><strong>${esc(pair.left.table.name)}${pair.left.table.name === pair.right.table.name ? "" : ` ↔ ${esc(pair.right.table.name)}`}</strong>
-        <span>${esc(pair.delta.join(" · "))}</span><small>Reached outputs · Reference ${affected[0].size} · Comparison ${affected[1].size}</small></button>`
-      ).join("")}</div>` : '<p class="comparison-note">No deltas found among aligned models. Review one-sided and uncertain groups below for scope and alignment differences.</p>'}
-      ${tradeoffs.length ? `<h4>Trade-offs to review</h4><div class="comparison-briefing-list">${tradeoffs.map(item =>
-        `<button type="button" class="comparison-briefing-finding" data-open-comparison-group="${item.index}"><strong>${esc(item.title)}</strong><span>${esc(item.evidence)}</span><small>${esc(item.question)}</small></button>`
-      ).join("")}</div>` : ""}
-      ${unmatched || review ? `<button type="button" class="mini-button" data-open-comparison-group="${groups.findIndex(group => !group.groups.every(side => side.length))}">Review unmatched or uncertain products</button>` : ""}</section>
-      <section class="comparison-section"><h3>Products and model groups</h3>
-      <p class="comparison-note">Expand a group to compare its full documented dependency graph. Common models are collapsed. Domain models outside published product lineage are listed separately.</p>
-      ${bothSides ? `<details class="comparison-align"><summary>Align products or model groups manually</summary>
-        <p class="comparison-note">Group one or more items on each side when teams split or combined the same business concept. Manual alignments apply to this comparison session.</p>
-        <div class="comparison-columns">${alignmentPicker(inventories[0], "data-left-product", "Reference")}${alignmentPicker(inventories[1], "data-right-product", "Comparison")}</div>
-        <button type="button" class="button button-outline" data-align-products>Compare selected groups</button><span class="comparison-note" data-product-feedback role="status"></span>
-        ${manualGroups.length ? '<button type="button" class="button button-outline" data-reset-alignment>Reset manual product alignment</button>' : ""}</details>` : ""}
-      <div class="comparison-groups">${groups.map((group, index) => {
-        const model = models[index];
-        const counts = comparisonBucketCounts(model.pairs);
-        const kind = group.groups.flat()[0]?.kind;
-        return `<details class="comparison-group" data-comparison-group="${index}" ${groupKeys[index] === openKey ? "open" : ""}>
-          <summary><span><strong>${esc(comparisonGroupTitle(group))}</strong><small>${esc(kind)} · ${group.manual ? "Manual alignment" : group.review.length ? "Alignment needs review" : group.groups.every(side => side.length) ? "Aligned by identity or name" : "One-sided"} · ${model.outputs[0].length} ↔ ${model.outputs[1].length} tables</small></span>
-          <span class="comparison-group-counts">${counts.filter(([, count]) => count).map(([bucket, count]) => `<span>${count} ${comparisonBuckets[bucket].toLowerCase()}</span>`).join("")}</span></summary>
-          <div class="comparison-group-content"></div></details>`;
-      }).join("") || '<p class="comparison-note">These snapshots have no products or modeled tables to compare.</p>'}</div></section>`;
-
-    function hydrate(groupElement) {
-      const body = $(".comparison-group-content", groupElement);
-      if (body.childElementCount) return;
-      const index = Number(groupElement.dataset.comparisonGroup);
-      const group = groups[index];
-      const model = models[index];
-      const key = groupKeys[index];
-      const sections = Object.entries(comparisonBuckets);
-      const category = (bucket, title, rows) => rows.length ? `<details class="comparison-bucket" ${bucket === "changed" || bucket === "review" ? "open" : ""}><summary>${title} · ${rows.length}</summary>${rows.map(({ pair, index }) => comparisonRowEvidence(pair, index)).join("")}</details>` : "";
-      const rows = model.pairs.map((pair, index) => ({ pair, index }));
-      const segment = (published, title) => {
-        const items = rows.filter(({ pair }) => pair.output === published);
-        return items.length ? `<h4>${title}</h4>${sections.map(([bucket, label]) => category(bucket, label, items.filter(({ pair }) => pair.certainty === bucket))).join("")}` : "";
-      };
-      const consumption = group.groups.map(side => side.flatMap(item => item.consumes ?? []));
-      const consumptionMarkup = group.groups.flat().some(item => item.kind === "Use case")
-        ? `<p class="comparison-note"><strong>Gold products consumed${sortedComparison(consumption[0]) !== sortedComparison(consumption[1]) ? " · Changed" : ""}</strong> · Reference: ${esc(consumption[0].join(", ") || "—")} · Comparison: ${esc(consumption[1].join(", ") || "—")}</p>`
-        : "";
-      body.innerHTML = `${group.review.length ? `<p class="comparison-note">Possible comparison groups · ${esc(group.review.map(item => item.name).join(", "))}. Use manual alignment to compare them.</p>` : ""}
-        ${consumptionMarkup}${outputAlignmentMarkup(model, key)}${segment(true, "Published or selected outputs")}${segment(false, "Upstream model overlay")}
-        ${rows.length ? "" : '<p class="comparison-note">This product has no modeled outputs.</p>'}
-        <p class="comparison-note">Common means the compared metadata agrees. It does not establish that values, run costs, or business definitions are equivalent.</p>`;
-      body.addEventListener("click", event => {
-        const drill = event.target.closest("[data-model-detail]");
-        if (drill) {
-          const pair = model.pairs[Number(drill.dataset.modelDetail)];
-          openTableDrill(pair, key);
-          return;
-        }
-        const remove = event.target.closest("[data-remove-output-group]");
-        if (remove) {
-          manualOutputs.set(key, manualOutputs.get(key).filter((_, i) => i !== Number(remove.dataset.removeOutputGroup)));
-          renderBriefing(key);
-          return;
-        }
-        if (!event.target.closest("[data-align-outputs]")) return;
-        const selection = ["left", "right"].map((side, i) => [...body.querySelectorAll(`[data-${side}-output]:checked`)]
-          .map(input => snapshots[i].get(input.value)));
-        if (!selection.every(side => side.length)) {
-          $("[data-alignment-feedback]", body).textContent = "Select at least one output on each side.";
-          return;
-        }
-        manualOutputs.set(key, [...(manualOutputs.get(key) ?? []), selection]);
-        renderBriefing(key);
-      });
-    }
-    content.querySelectorAll(".comparison-group").forEach(group => {
-      group.addEventListener("toggle", () => { if (group.open) hydrate(group); });
-      if (group.open) hydrate(group);
-    });
-    content.querySelectorAll("[data-open-comparison-group]").forEach(button => button.addEventListener("click", () => {
-      const group = $(`[data-comparison-group="${button.dataset.openComparisonGroup}"]`, content);
-      group.open = true;
-      hydrate(group);
-      const model = button.dataset.openComparisonModel === undefined ? null
-        : $(`[data-comparison-model="${button.dataset.openComparisonModel}"]`, group);
-      if (model) {
-        model.closest(".comparison-bucket").open = true;
-        model.open = true;
-      }
-      $("summary", model ?? group).focus();
-    }));
-    $("[data-align-products]", content)?.addEventListener("click", () => {
-      const selection = ["left", "right"].map((side, i) => [...content.querySelectorAll(`[data-${side}-product]:checked`)]
-        .map(input => inventories[i].find(item => item.key === input.value)));
-      if (!selection.every(side => side.length)) {
-        $("[data-product-feedback]", content).textContent = "Select at least one group on each side.";
-        return;
-      }
-      const reserved = selection.map(side => new Set(side.map(item => item.key)));
-      manualGroups = manualGroups.map(group => group.map((side, index) => side.filter(item => !reserved[index].has(item.key))))
-        .filter(group => group.every(side => side.length));
-      manualGroups.push(selection);
-      renderBriefing(JSON.stringify(selection.map(side => side.map(item => item.key))));
-    });
-    $("[data-reset-alignment]", content)?.addEventListener("click", () => {
-      manualGroups = [];
-      manualOutputs = new Map();
-      renderBriefing();
-    });
-  }
-
-  function openTableDrill(pair, groupKey) {
-    returnGroup = groupKey;
-    tablePicker.hidden = false;
-    const suggested = !pair.right && pair.left ? suggestComparisonTable(pair.left, snapshots[1]) : null;
-    populateTables(tableSelectors[0], snapshots[0], pair.left, null);
-    populateTables(tableSelectors[1], snapshots[1], pair.right ?? suggested, suggested);
-    confirmed = Boolean(pair.left && pair.right);
-    renderComparison();
-    if (!pair.left) tableSelectors[0].focus();
-    else if (!pair.right) tableSelectors[1].focus();
-    else $("#compare-field-pair")?.focus();
-  }
-
-  function renderComparison() {
-    const [left, right] = snapshots.map((entries, index) => entries.get(tableSelectors[index].value));
-    if (!left || !right) {
-      content.replaceChildren();
-      status.textContent = "Choose a table from each version.";
-      return;
-    }
-    status.textContent = confirmed ? "Table pair selected for comparison."
-      : "Suggested alignment uses table names, shared fields, and keys. Review the suggestion or choose a different table.";
-    const [leftEntries, rightEntries] = snapshots;
-    const pairs = comparisonFieldPairs(leftEntries, rightEntries, left, right);
-    const traces = [traceComparison(leftEntries, left), traceComparison(rightEntries, right)];
-    const changed = pairs.filter(pair => pair.left && pair.right && pair.changes.length).length;
-    const shared = pairs.filter(pair => pair.left && pair.right).length;
-    const summary = [`${shared} shared field names`, `${changed} with metadata differences`,
-      `${left.table.columns.length - shared} reference only`, `${right.table.columns.length - shared} comparison only`];
-    const pairOptions = pairs.map((pair, index) => `<option value="${index}">${esc(pair.left?.name ?? "—")} ↔ ${esc(pair.right?.name ?? "—")}${pair.changes.length ? ` · ${esc(pair.changes.join(", "))}` : ""}</option>`).join("");
-    const fieldSelect = (entry, side) => `<label class="field-label" for="compare-${side}-field">${side === "left" ? "Reference" : "Comparison"} field</label><select class="field-select" id="compare-${side}-field"><option value="">No field</option>${entry.table.columns.map((column, index) => `<option value="${index}">${esc(column.name)}</option>`).join("")}</select>`;
-    content.innerHTML = `${confirmed ? "" : '<button type="button" class="button button-outline" id="confirm-comparison-pair">Confirm table pair</button>'}<div class="comparison-summary">${summary.map(item => `<span>${esc(item)}</span>`).join("")}</div>
-      <section class="comparison-section"><h3>Field alignment</h3>
-        <p class="comparison-note">Start with matching field names or choose two fields manually to compare a renamed or equivalent concept.</p>
-        <details class="comparison-field-diff"><summary>Show field differences</summary>
-          <table><thead><tr><th>Reference</th><th>Comparison</th><th>Recorded differences</th></tr></thead><tbody>
-          ${pairs.map((pair, index) => `<tr><td>${esc(pair.left?.name ?? "—")}</td><td>${esc(pair.right?.name ?? "—")}</td><td><button type="button" class="mini-button" data-compare-field="${index}">${esc(pair.changes.join(", ") || (pair.left && pair.right ? "No recorded difference" : "Unmatched"))}</button></td></tr>`).join("")}</tbody></table>
-        </details>
-        <label class="field-label" for="compare-field-pair">Field pair</label>
-        <select class="field-select" id="compare-field-pair"><option value="">Table promotion path</option>${pairOptions}</select>
-        <div class="comparison-columns"><div>${fieldSelect(left, "left")}</div><div>${fieldSelect(right, "right")}</div></div>
-        <div id="comparison-field-evidence"></div>
-      </section>
-      <section class="comparison-section"><h3>Promotion paths</h3><p class="comparison-note">Follow recorded dependencies from the selected outputs toward their sources. A step is a lineage hop and may cross any named layer.</p><div id="comparison-upstream"></div></section>
-      <section class="comparison-section"><h3>Trade-offs to review</h3><div class="comparison-findings">${comparisonFindings(leftEntries, rightEntries, left, right, pairs, traces)}</div></section>`;
-
-    $("#confirm-comparison-pair")?.addEventListener("click", () => {
-      confirmed = true;
-      status.textContent = "Table pair selected for comparison.";
-      $("#confirm-comparison-pair").remove();
-      $("#compare-field-pair").focus();
-    });
-    const pairSelector = $("#compare-field-pair");
-    const fieldSelectors = [$("#compare-left-field"), $("#compare-right-field")];
-    const renderFields = () => {
-      const [leftField, rightField] = [left, right].map((entry, index) =>
-        fieldSelectors[index].value === "" ? undefined : entry.table.columns[Number(fieldSelectors[index].value)]
-      );
-      const selected = leftField || rightField;
-      const changes = comparisonFieldChanges(leftEntries, rightEntries, left, right, leftField, rightField);
-      $("#comparison-field-evidence").innerHTML = selected
-        ? `<p class="comparison-note">${esc(changes.length ? changes.join(" · ") : leftField && rightField ? "No recorded difference in the compared metadata." : "Only one field is selected.")}</p><div class="comparison-columns">${comparisonFieldEvidence(leftEntries, left, leftField)}${comparisonFieldEvidence(rightEntries, right, rightField)}</div>`
-        : "";
-      const missingField = { levels: [], unresolved: 0 };
-      const displayed = selected
-        ? [leftField ? traceComparison(leftEntries, left, leftField) : missingField,
-          rightField ? traceComparison(rightEntries, right, rightField) : missingField]
-        : traces;
-      $("#comparison-upstream").innerHTML = comparisonTraceMarkup(...displayed);
-    };
-    function selectPair(value) {
-      pairSelector.value = value;
-      const pair = value === "" ? null : pairs[Number(value)];
-      fieldSelectors[0].value = pair?.left ? String(left.table.columns.indexOf(pair.left)) : "";
-      fieldSelectors[1].value = pair?.right ? String(right.table.columns.indexOf(pair.right)) : "";
-      renderFields();
-    }
-    pairSelector.addEventListener("change", () => selectPair(pairSelector.value));
-    fieldSelectors.forEach(selector => selector.addEventListener("change", () => {
-      pairSelector.value = "";
-      renderFields();
-    }));
-    content.querySelectorAll("[data-compare-field]").forEach(button => button.addEventListener("click", () => {
-      selectPair(button.dataset.compareField);
-      pairSelector.focus();
-    }));
-    renderFields();
-  }
-
-  function populateTables(selector, entries, preferred, suggestion) {
-    selector.innerHTML = '<option value="">Choose a table</option>' + [...entries.values()].map(entry =>
-      `<option value="${esc(entry.key)}">${esc(comparisonTableLabel(entry))}${entry === suggestion ? " · Suggested" : ""}</option>`
-    ).join("");
-    selector.value = preferred?.key ?? "";
-    selector.disabled = !entries.size;
-  }
-
-  function suggestRight() {
-    const left = snapshots[0].get(tableSelectors[0].value);
-    const suggested = left ? suggestComparisonTable(left, snapshots[1]) : null;
-    confirmed = false;
-    populateTables(tableSelectors[1], snapshots[1], suggested, suggested);
-    renderComparison();
+    if (focus) $("h3", content).focus();
   }
 
   async function loadComparison() {
     request?.abort();
-    snapshots = [];
-    tablePicker.hidden = true;
-    manualGroups = [];
-    manualOutputs = new Map();
+    current = null;
     content.replaceChildren();
-    const ids = versionSelectors.map(selector => selector.value);
+    const ids = selectors.map(selector => selector.value);
     if (!ids.every(Boolean) || ids[0] === ids[1]) {
       status.textContent = "Choose two different saved versions.";
+      return;
+    }
+    const key = JSON.stringify(ids);
+    if (drafts.has(key)) {
+      current = drafts.get(key);
+      status.textContent = "";
+      renderStep(current.step);
       return;
     }
     const controller = new AbortController();
     request = controller;
     status.textContent = "Loading saved versions…";
     try {
-      const loaded = await Promise.all(ids.map(async id => {
-        if (cache.has(id)) return cache.get(id);
+      const inventories = await Promise.all(ids.map(async id => {
         const response = await fetch(`/api/versions/${encodeURIComponent(id)}`, { signal: controller.signal });
-        if (!response.ok) throw new Error(response.status === 404
-          ? "This snapshot could not be opened. If you just updated the app, restart the server and try again."
-          : "Could not load the saved version.");
-        const document = readComparisonSnapshot(await response.json());
-        const entries = indexComparisonSnapshot(document);
-        const snapshot = { entries, inventory: comparisonInventory(document, entries) };
-        cache.set(id, snapshot);
-        return snapshot;
+        if (!response.ok) throw new Error("Could not load the saved version.");
+        return comparisonInventory(await response.json());
       }));
       if (controller.signal.aborted) return;
-      snapshots = loaded.map(snapshot => snapshot.entries);
-      inventories = loaded.map(snapshot => snapshot.inventory);
-      renderBriefing();
+      const [reference, comparison] = inventories;
+      current = {
+        inventories,
+        matches: {
+          layers: defaultComparisonMatches(reference.layers, comparison.layers),
+          domains: defaultComparisonMatches(reference.domains, comparison.domains)
+        }
+      };
+      drafts.set(key, current);
+      status.textContent = "";
+      renderStep("layers");
     } catch (error) {
       if (!controller.signal.aborted) status.textContent = error.message;
     }
@@ -786,10 +570,9 @@ function initializeVersionComparison() {
 
   trigger.addEventListener("click", async () => {
     dialog.showModal();
-    tablePicker.hidden = true;
-    status.textContent = "Loading versions…";
     content.replaceChildren();
-    for (const selector of [...versionSelectors, ...tableSelectors]) {
+    status.textContent = "Loading versions…";
+    for (const selector of selectors) {
       selector.replaceChildren();
       selector.disabled = true;
     }
@@ -797,30 +580,67 @@ function initializeVersionComparison() {
       await loadVersions();
       if (!dialog.open) return;
       const options = state.versions.map(version => `<option value="${esc(version.id)}">${esc(version.name)} · ${esc(new Date(version.created_at).toLocaleDateString())}</option>`).join("");
-      for (const selector of versionSelectors) {
+      for (const selector of selectors) {
         selector.innerHTML = '<option value="">Choose a saved version</option>' + options;
         selector.disabled = state.versions.length < 2;
       }
       if (state.versions.length < 2) {
-        status.textContent = "Create at least two saved versions to compare their models.";
+        status.textContent = "Create at least two saved versions to compare.";
         return;
       }
-      versionSelectors[0].value = state.versions[1].id;
-      versionSelectors[1].value = state.versions[0].id;
+      selectors[0].value = state.versions[1].id;
+      selectors[1].value = state.versions[0].id;
       loadComparison();
     } catch (error) {
       status.textContent = error.message;
     }
   });
-  versionSelectors.forEach(selector => selector.addEventListener("change", loadComparison));
-  $("#comparison-back").addEventListener("click", () => {
-    renderBriefing(returnGroup);
-    $(".comparison-group[open] > summary", content)?.focus();
+  selectors.forEach(selector => selector.addEventListener("change", loadComparison));
+  content.addEventListener("click", event => {
+    if (!current) return;
+    const button = event.target.closest("button");
+    if (!button) return;
+    const { comparisonStep, comparisonScope, comparisonTable, comparisonColumn } = button.dataset;
+    if (comparisonStep) {
+      renderStep(comparisonStep, true);
+    } else if (comparisonScope !== undefined) {
+      current.scope = Number(comparisonScope);
+      renderStep("scope", true);
+    } else if (comparisonTable !== undefined) {
+      current.table = Number(comparisonTable);
+      renderStep("table", true);
+    } else if (comparisonColumn !== undefined) {
+      current.column = Number(comparisonColumn);
+      renderStep("column", true);
+    }
   });
-  tableSelectors[0].addEventListener("change", suggestRight);
-  tableSelectors[1].addEventListener("change", () => {
-    confirmed = true;
-    renderComparison();
+  content.addEventListener("change", event => {
+    const selector = event.target;
+    if (!current) return;
+    if (selector.matches("[data-lineage-filter]")) {
+      const domain = $("#comparison-lineage-domain", content)?.value;
+      const source = $("#comparison-lineage-source", content)?.value;
+      const routes = [...content.querySelectorAll("[data-lineage-endpoints]")];
+      for (const route of routes) {
+        route.hidden = !JSON.parse(route.dataset.lineageEndpoints).some(([domains, system]) =>
+          (!domain || domains.includes(domain)) && (!source || system === source));
+      }
+      for (const hop of content.querySelectorAll(".comparison-lineage-hop")) {
+        hop.hidden = !hop.querySelector("[data-lineage-endpoints]:not([hidden])");
+      }
+      $("[data-lineage-empty]", content).hidden = routes.some(route => !route.hidden);
+      return;
+    }
+    if (!selector.matches("[data-match-reference]")) return;
+    const id = selector.dataset.matchReference;
+    const matches = current.matches[current.step];
+    if (selector.value) matches.set(id, selector.value);
+    else matches.delete(id);
+    current.results = null;
+    current.lineageIdentities = null;
+    current.scope = null;
+    renderStep(current.step);
+    $(`[data-match-reference="${CSS.escape(id)}"]`, content)?.focus({ preventScroll: true });
   });
   $(".modal-close", dialog).addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => request?.abort());

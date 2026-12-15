@@ -400,6 +400,7 @@ async function initialize() {
 
 function render() {
   if (!state.architecture) return;
+  $("#current-version").textContent = state.architecture.restored_version?.name ?? "Working model";
   if (!architectureLayers().includes(state.layer)) {
     state.layer = architectureLayers()[0];
     state.selectedTableId = null;
@@ -570,15 +571,18 @@ function renderArchitectureOverview() {
       : `${domains.length} of ${state.architecture.domains.length} domains feed ${focused.name}`
     : "";
   $("#overview-show-all-domains").textContent = useCase ? "Show full map" : "Show all domains";
-  const containers = modelContainers();
-  const allLayers = containers.flatMap(container => Object.values(container.layers));
-  const tableCount = allLayers.reduce((count, layer) => count + layer.tables.length, 0);
-  $("#architecture-summary").innerHTML = [
-    [focused ? "Feeding domains" : "Data domains", domains.length],
-    [useCase ? "Source data products" : "Data products", products.length],
-    ["Use cases", cases.length],
-    ["Modeled tables", tableCount]
-  ].map(([label, count]) => `<div class="architecture-stat"><span>${esc(label)}</span><strong>${count}</strong></div>`).join("");
+  const summary = $("#architecture-summary");
+  summary.hidden = Boolean(focused);
+  if (!focused) {
+    const layers = modelContainers().flatMap(container => Object.values(container.layers));
+    const tableCount = layers.reduce((count, layer) => count + layer.tables.length, 0);
+    summary.innerHTML = [
+      [domains.length, "domain", "domains"],
+      [products.length, "data product", "data products"],
+      [cases.length, "use case", "use cases"],
+      [tableCount, "table", "tables"]
+    ].map(([count, singular, plural]) => `<span>${count} ${count === 1 ? singular : plural}</span>`).join("");
+  }
 
   const grid = $("#architecture-grid");
   const emptyDomains = domains.length ? "" : '<div class="architecture-empty"><strong>No data domains yet</strong><p>Add a domain to start mapping its layers.</p><button class="button button-primary" id="empty-overview-add-domain">＋ Add your first domain</button></div>';
@@ -1379,7 +1383,7 @@ function removeDomainLayer(layer) {
   for (const domain of state.architecture.domains) delete domain.layers[layer];
   mutateAndRender();
   const neighbor = state.architecture.domain_layer_order[Math.min(index, order.length - 2)];
-  $(neighbor ? `[data-layer-menu="${neighbor}"] summary` : "#overview-add-layer")?.focus();
+  $(neighbor ? `[data-layer-menu="${neighbor}"] summary` : "#overview-add > summary")?.focus();
 }
 
 function openDomainModal(domain = null) {
@@ -1684,7 +1688,26 @@ function saveTableForm(form, table) {
   const sourceSystem = state.layer === "bronze" ? form.get("source_system") : null;
   if (state.layer === "bronze" && !sourceSystems.includes(sourceSystem)) throw new Error("Choose one of this domain's source systems for the Bronze table.");
   if (currentLayer().tables.some(item => item.id !== table?.id && item.name.toLowerCase() === name.toLowerCase())) throw new Error("A table with this name already exists in this layer.");
-  const parsedColumns = [...$("#column-editor").querySelectorAll(".column-editor-row")].map(row => ({
+  const rows = [...$("#column-editor").querySelectorAll(".column-editor-row")];
+  if (!rows.length) throw new Error("Add at least one column.");
+  const names = new Set();
+  for (const row of rows) {
+    const input = $(".column-name-input", row);
+    const name = input.value.trim();
+    const key = name.toLowerCase();
+    if (!name || names.has(key)) {
+      const message = name ? `Column "${name}" appears more than once. Use a unique name.` : "Enter a name for this column.";
+      row.open = true;
+      input.setAttribute("aria-invalid", "true");
+      const error = $(".column-name-error", row);
+      error.textContent = message;
+      error.hidden = false;
+      input.focus();
+      throw new Error(message);
+    }
+    names.add(key);
+  }
+  const parsedColumns = rows.map(row => ({
     id: row.dataset.id || makeId(), name: $(".column-name-input", row).value.trim(), type: $(".column-type-input", row).value.trim() || "TEXT",
     description: $(".column-description-input", row).value.trim(),
     source_tables: selectedJsonValues($(".source-tables-input", row)),
@@ -1693,9 +1716,7 @@ function saveTableForm(form, table) {
     transformation_sql: $(".transformation-sql-input", row).value.trim(),
     pk: $(".column-pk", row).checked, fk: $(".column-fk", row).checked, nullable: $(".column-nullable", row).checked,
     cde: $(".column-cde", row).checked
-  })).filter(column => column.name);
-  if (!parsedColumns.length) throw new Error("Add at least one column with a name.");
-  if (new Set(parsedColumns.map(column => column.name.toLowerCase())).size !== parsedColumns.length) throw new Error("Column names must be unique within a table.");
+  }));
   if (table) {
     const target = { domain_id: currentModelId(), layer: state.layer, table_id: table.id };
     for (const column of table.columns) {
@@ -1735,11 +1756,66 @@ function openTableModal(table = null) {
   const sourceSystemField = state.layer === "bronze"
     ? `<label class="field-label" for="table-source-system">Source system</label><select class="field-select" id="table-source-system" name="source_system" required><option value="">Select one source system</option>${sourceSystems.map(source => `<option value="${esc(source)}" ${source === activeTable?.source_system ? "selected" : ""}>${esc(source)}</option>`).join("")}</select>${sourceSystems.length ? "" : '<p class="form-error">Add a source system to this domain before creating Bronze tables.</p>'}`
     : "";
-  const content = `${sourceSystemField}<label class="field-label">Table name</label><input class="field-input" name="name" required maxlength="100" placeholder="e.g. customer" value="${esc(activeTable?.name ?? "")}"><label class="field-label">Description</label><textarea class="field-textarea" name="description" placeholder="Describe this table">${esc(activeTable?.description ?? "")}</textarea><div class="field-label">Columns</div><div id="column-editor">${columns.map(column => columnRow(column, state.layer, activeTable?.id)).join("")}</div><div class="table-editor-actions"><button type="button" class="mini-button" id="add-column">＋ Add column</button><button type="button" class="mini-button" id="edit-upstream-sources">Edit upstream sources</button></div>`;
-  showModal(activeTable ? "Edit table" : "Add table to " + layerLabel(state.layer), content, form => saveTableForm(form, activeTable));
+  const content = `<div class="table-editor-metadata">
+    <label class="field-label" for="table-editor-name">Table name</label>
+    <input class="field-input" id="table-editor-name" name="name" required maxlength="100" placeholder="e.g. customer" value="${esc(activeTable?.name ?? "")}">
+    ${sourceSystemField}
+    <label class="field-label" for="table-editor-description">Description</label>
+    <textarea class="field-textarea" id="table-editor-description" name="description" placeholder="Describe this table">${esc(activeTable?.description ?? "")}</textarea>
+  </div>
+  <section class="table-column-section" aria-labelledby="table-columns-title">
+    <div class="table-column-toolbar">
+      <h3 id="table-columns-title">Columns <span id="table-column-count"></span></h3>
+      <div class="table-editor-actions">
+        <button type="button" class="button button-outline" id="edit-upstream-sources">Edit upstream sources</button>
+        <button type="button" class="button button-primary" id="add-column">＋ Add column</button>
+      </div>
+    </div>
+    <div id="column-editor">${columns.map((column, index) => columnRow(column, state.layer, activeTable?.id, !activeTable && index === 0)).join("")}</div>
+    <p id="table-columns-empty" class="subtle-hint" hidden>No columns yet. Select Add column to create one.</p>
+  </section>`;
+  showModal(activeTable ? "Edit table" : "Add table to " + layerLabel(state.layer), content, form => saveTableForm(form, activeTable), activeTable ? "Save changes" : "Create table");
   const editor = $("#column-editor");
-  $("#add-column").addEventListener("click", () => editor.insertAdjacentHTML("beforeend", columnRow({ name: "", type: "TEXT" }, state.layer, activeTable?.id)));
-  editor.addEventListener("click", event => { if (event.target.matches(".column-remove")) event.target.closest(".column-editor-row").remove(); });
+  const addColumn = $("#add-column");
+  const updateCount = () => {
+    const count = editor.children.length;
+    $("#table-column-count").textContent = `(${count})`;
+    $("#table-columns-empty").hidden = count > 0;
+  };
+  const refreshSummary = row => {
+    const name = $(".column-name-input", row).value.trim();
+    $(".column-summary-name", row).textContent = name || "New column";
+    $(".column-summary-type", row).textContent = $(".column-type-input", row).value.trim() || "TEXT";
+    $(".column-summary-flags", row).textContent = [["pk", "PK"], ["fk", "FK"], ["cde", "CDE"]]
+      .filter(([flag]) => $(`.column-${flag}`, row).checked).map(([, label]) => label).join(" · ");
+    $(".column-remove", row).setAttribute("aria-label", name ? `Remove column ${name}` : "Remove new column");
+  };
+  updateCount();
+  addColumn.addEventListener("click", () => {
+    editor.insertAdjacentHTML("beforeend", columnRow({ name: "", type: "TEXT" }, state.layer, activeTable?.id));
+    const row = editor.lastElementChild;
+    row.open = true;
+    updateCount();
+    $(".column-name-input", row).focus();
+  });
+  editor.addEventListener("click", event => {
+    if (!event.target.closest(".column-remove")) return;
+    const row = event.target.closest(".column-editor-row");
+    const neighbor = row.nextElementSibling ?? row.previousElementSibling;
+    row.remove();
+    updateCount();
+    (neighbor ? $("summary", neighbor) : addColumn).focus();
+  });
+  editor.addEventListener("input", event => {
+    if (event.target.matches(".column-name-input, .column-type-input, .column-pk, .column-fk, .column-cde")) {
+      const row = event.target.closest(".column-editor-row");
+      if (event.target.matches(".column-name-input")) {
+        event.target.removeAttribute("aria-invalid");
+        $(".column-name-error", row).hidden = true;
+      }
+      refreshSummary(row);
+    }
+  });
   editor.addEventListener("change", event => {
     if (event.target.matches(".source-tables-input")) updateSourceColumnOptions(event.target.closest(".column-editor-row"), state.layer, activeTable?.id);
   });
@@ -1957,7 +2033,7 @@ function openUpstreamSourcesModal(table, onTableSaved) {
   renderMappings();
 }
 
-function columnRow(column, layerName, excludedTableId = null) {
+function columnRow(column, layerName, excludedTableId = null, open = false) {
   const sourceTables = sourceTableEntries(layerName, excludedTableId);
   const selectedTableRefs = column.source_tables ?? [];
   const selectedTableKeys = new Set(selectedTableRefs.map(reference => JSON.stringify(reference)));
@@ -1973,7 +2049,39 @@ function columnRow(column, layerName, excludedTableId = null) {
       const reference = columnReference(entry, sourceColumn);
       return `<option value="${esc(JSON.stringify(reference))}" ${selectedColumnKeys.has(JSON.stringify(reference)) ? "selected" : ""}>${esc(sourceTableLabel(entry))} · ${esc(sourceColumn.name)}</option>`;
     })).join("");
-  return `<div class="column-editor-row" data-id="${esc(column.id ?? "")}"><div class="column-editor"><input class="column-name-input" aria-label="Column name" placeholder="column_name" value="${esc(column.name)}"><input class="column-type-input" aria-label="Column type" placeholder="TEXT" value="${esc(column.type)}"><label title="Primary key"><input class="column-pk" type="checkbox" ${column.pk ? "checked" : ""}>PK</label><label title="Critical data element"><input class="column-cde" type="checkbox" ${column.cde ? "checked" : ""}>CDE</label><button type="button" class="column-remove" title="Remove column" aria-label="Remove column">×</button><label class="subtle-hint column-flags"><input class="column-fk" type="checkbox" ${column.fk ? "checked" : ""}>Foreign key <input class="column-nullable" type="checkbox" ${column.nullable !== false ? "checked" : ""}>Nullable</label><input class="column-description-input" aria-label="Column description" placeholder="Column description (optional)" value="${esc(column.description ?? "")}"></div><div class="column-lineage"><div class="lineage-field"><label class="field-label">Source tables <span class="optional-label">optional</span></label><select class="field-select source-tables-input" multiple aria-label="Source tables">${tableOptions}</select></div><div class="lineage-field"><label class="field-label">Source columns <span class="optional-label">optional · select source tables first</span></label><select class="field-select source-columns-input" multiple aria-label="Source columns">${columnOptions}</select></div><div class="lineage-field transformation-field"><label class="field-label">Transformation applied <span class="optional-label">optional</span></label><textarea class="field-textarea transformation-input" placeholder="Describe the transformation applied to this column">${esc(column.transformation_applied ?? "")}</textarea></div><div class="lineage-field transformation-field"><label class="field-label">Raw SQL expression <span class="optional-label">optional · shown in inspector</span></label><textarea class="field-textarea transformation-sql-input" spellcheck="false" placeholder="e.g. LOWER(TRIM(source.email))">${esc(column.transformation_sql ?? "")}</textarea></div></div></div>`;
+  const flags = [column.pk ? "PK" : "", column.fk ? "FK" : "", column.cde ? "CDE" : ""].filter(Boolean).join(" · ");
+  const name = column.name || "New column";
+  return `<details class="column-editor-row" name="table-column-editor" data-id="${esc(column.id ?? "")}"${open ? " open" : ""}>
+    <summary>
+      <strong class="column-summary-name">${esc(name)}</strong>
+      <span class="column-summary-type">${esc(column.type || "TEXT")}</span>
+      <span class="column-summary-flags">${flags}</span>
+    </summary>
+    <div class="column-editor-panel">
+      <div class="column-editor">
+        <label>Column name<input class="field-input column-name-input" placeholder="column_name" value="${esc(column.name)}"><span class="form-error column-name-error" hidden></span></label>
+        <label>Data type<input class="field-input column-type-input" placeholder="TEXT" value="${esc(column.type)}"></label>
+        <label class="column-description-field">Description <span class="optional-label">optional</span><textarea class="field-textarea column-description-input" rows="2" placeholder="Describe this column">${esc(column.description ?? "")}</textarea></label>
+      </div>
+      <fieldset class="column-flags">
+        <legend>Column properties</legend>
+        <label><input class="column-pk" type="checkbox" ${column.pk ? "checked" : ""}> Primary key</label>
+        <label><input class="column-fk" type="checkbox" ${column.fk ? "checked" : ""}> Foreign key</label>
+        <label><input class="column-nullable" type="checkbox" ${column.nullable !== false ? "checked" : ""}> Nullable</label>
+        <label><input class="column-cde" type="checkbox" ${column.cde ? "checked" : ""}> Critical data element</label>
+      </fieldset>
+      <details class="column-advanced">
+        <summary>Lineage and transformation</summary>
+        <div class="column-lineage">
+          <label class="lineage-field">Source tables<select class="field-select source-tables-input" multiple>${tableOptions}</select></label>
+          <label class="lineage-field">Source columns <span class="optional-label">Select source tables first</span><select class="field-select source-columns-input" multiple>${columnOptions}</select></label>
+          <label class="lineage-field transformation-field">Transformation applied<textarea class="field-textarea transformation-input" placeholder="Describe the transformation">${esc(column.transformation_applied ?? "")}</textarea></label>
+          <label class="lineage-field transformation-field">Raw SQL expression<textarea class="field-textarea transformation-sql-input" spellcheck="false" placeholder="e.g. LOWER(TRIM(source.email))">${esc(column.transformation_sql ?? "")}</textarea></label>
+        </div>
+      </details>
+      <button type="button" class="button button-quiet column-remove" aria-label="${esc(column.name ? `Remove column ${column.name}` : "Remove new column")}">Remove column</button>
+    </div>
+  </details>`;
 }
 
 function drawioXmlEscape(value) {
@@ -2752,6 +2860,9 @@ $("#overview-add-layer").addEventListener("click", () => { if (state.architectur
 $("#overview-add-domain").addEventListener("click", () => openDomainModal());
 $("#overview-add-use-case").addEventListener("click", () => openUseCaseModal());
 $("#overview-add-product").addEventListener("click", () => openDataProductModal());
+$("#overview-add").addEventListener("click", event => {
+  if (event.target.closest(".architecture-add-actions button")) event.currentTarget.open = false;
+});
 $("#show-overview").addEventListener("click", () => setView("overview"));
 $("#show-designer").addEventListener("click", () => setView("designer"));
 $("#toggle-silver-flow").addEventListener("click", () => {
@@ -2957,13 +3068,13 @@ $("#silver-flow-view").addEventListener("click", event => {
 });
 $("#add-relationship").addEventListener("click", () => openRelationshipModal());
 document.addEventListener("click", event => {
-  document.querySelectorAll(".diagram-options[open], .column-options[open]").forEach(options => {
+  document.querySelectorAll(".diagram-options[open], .column-options[open], .architecture-add[open]").forEach(options => {
     if (!options.contains(event.target)) options.open = false;
   });
 });
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || $("#modal-root").firstElementChild) return;
-  const options = $(".column-options[open]");
+  const options = $(".column-options[open], .architecture-add[open]");
   if (options) {
     options.open = false;
     $("summary", options).focus();

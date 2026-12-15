@@ -412,11 +412,19 @@ class Handler(BaseHTTPRequestHandler):
                 connection, placeholder, dialect = connect()
                 try:
                     row = connection.execute("SELECT document FROM architecture_state WHERE id = 1").fetchone()
+                    if row is None:
+                        raise RuntimeError("Architecture data has not been initialized.")
+                    document = normalize_document(json.loads(row[0]))
+                    if not document.get("restored_version"):
+                        version = connection.execute(
+                            "SELECT id, name FROM architecture_versions WHERE document = " + placeholder +
+                            " ORDER BY created_at DESC, id DESC LIMIT 1",
+                            (row[0],),
+                        ).fetchone()
+                        if version:
+                            document["restored_version"] = {"id": version[0], "name": version[1]}
                 finally:
                     connection.close()
-                if row is None:
-                    raise RuntimeError("Architecture data has not been initialized.")
-                document = normalize_document(json.loads(row[0]))
                 document["storage"] = dialect
                 self.send_json(200, document)
             except Exception as error:
@@ -546,6 +554,7 @@ class Handler(BaseHTTPRequestHandler):
                     if row is None:
                         raise RuntimeError("Architecture data has not been initialized.")
                     document = normalize_document(json.loads(row[0]))
+                    document.pop("restored_version", None)
                     validate_document(document)
                     document_json = json.dumps(document, ensure_ascii=False)
                     connection.execute(
@@ -570,7 +579,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 connection, placeholder, _ = connect()
                 row = connection.execute(
-                    "SELECT document FROM architecture_versions WHERE id = " + placeholder,
+                    "SELECT document, name FROM architecture_versions WHERE id = " + placeholder,
                     (version_id,),
                 ).fetchone()
                 if row is None:
@@ -578,6 +587,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 document = normalize_document(json.loads(row[0]))
                 validate_document(document)
+                document["restored_version"] = {"id": version_id, "name": row[1]}
                 connection.execute(
                     "UPDATE architecture_state SET document = " + placeholder + " WHERE id = 1",
                     (json.dumps(document, ensure_ascii=False),),
