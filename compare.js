@@ -98,7 +98,7 @@ function comparisonColumnFields(column, sources) {
   return [
     ["Name", column.name], ["Data type", column.type], ["Flags", comparisonKeys(column)],
     ["Nullable", column.nullable == null ? "" : column.nullable ? "Yes" : "No"],
-    ["Description", column.description], ["Source tables", sources(column.source_tables)],
+    ["Description", column.description], ["Known issue", column.known_issue], ["Source tables", sources(column.source_tables)],
     ["Source columns", sources(column.source_columns)], ["Transformation", column.transformation_applied],
     ["Transformation SQL", column.transformation_sql]
   ];
@@ -163,7 +163,7 @@ function compareModelScope(inventories, sources, domains, layers) {
     }));
     for (const [left, right] of comparisonPairs(...items)) {
       const fields = comparisonFields(...[left, right].map(table => table ? [
-        ["Name", table.name], ["Description", table.description], ["Source system", table.source_system]
+        ["Name", table.name], ["Description", table.description], ["Known issue", table.known_issue], ["Source system", table.source_system]
       ] : []));
       const columns = comparisonPairs(left?.columns ?? [], right?.columns ?? []).map(([reference, comparison]) => {
         const fields = comparisonFields(comparisonColumnFields(reference, sources[0]), comparisonColumnFields(comparison, sources[1]));

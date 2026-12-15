@@ -87,18 +87,21 @@
           <section class="diagram-toolbar">
             <div class="diagram-title"><span class="diagram-icon">▦</span><strong>Entity relationship diagram</strong><span class="diagram-divider"></span><span id="diagram-summary">0 tables · 0 relationships</span></div>
             <span id="relationship-selection-status" role="status"></span>
-            <details class="diagram-options">
-              <summary class="button button-outline" aria-label="Diagram options" title="Diagram options">…</summary>
-              <div class="toolbar-actions">
-                <button class="button button-outline" id="import-csv" title="Import tables from CSV">⇧ <span>Import CSV</span></button>
-                <button class="button button-outline" id="export-drawio" title="Export the current ERD as a draw.io file" aria-label="Export current ERD as a draw.io file">⇩ <span>Export draw.io</span></button>
-                <button class="button button-outline" id="copy-layer" title="Copy tables and relationships from another layer" aria-label="Copy tables and relationships from another layer">⧉ <span>Copy layer</span></button>
-                <button class="button button-outline" id="add-relationship" title="Connect two tables">↗ <span>Relationship</span></button>
-                <button class="button button-outline" id="manage-relationships" title="View or remove relationships" aria-label="Manage relationships">≡ <span>Manage</span><span class="relationship-toolbar-count" id="relationship-count">0</span></button>
-                <button class="button button-outline" id="fit-diagram" title="Fit diagram to view">⌗ <span>Fit view</span></button>
-                <button class="button button-outline" id="toggle-silver-flow" title="View Silver table lineage" aria-pressed="false" hidden>↔ <span>Silver lineage</span></button>
-              </div>
-            </details>
+            <div class="diagram-toolbar-controls">
+              <button type="button" class="button button-outline" id="show-diagram-issues">Issues <span class="issue-count" id="diagram-issue-count">0</span></button>
+              <details class="diagram-options">
+                <summary class="button button-outline" aria-label="Diagram options" title="Diagram options">…</summary>
+                <div class="toolbar-actions">
+                  <button class="button button-outline" id="import-csv" title="Import tables from CSV">⇧ <span>Import CSV</span></button>
+                  <button class="button button-outline" id="export-drawio" title="Export the current ERD as a draw.io file" aria-label="Export current ERD as a draw.io file">⇩ <span>Export draw.io</span></button>
+                  <button class="button button-outline" id="copy-layer" title="Copy tables and relationships from another layer" aria-label="Copy tables and relationships from another layer">⧉ <span>Copy layer</span></button>
+                  <button class="button button-outline" id="add-relationship" title="Connect two tables">↗ <span>Relationship</span></button>
+                  <button class="button button-outline" id="manage-relationships" title="View or remove relationships" aria-label="Manage relationships">≡ <span>Manage</span><span class="relationship-toolbar-count" id="relationship-count">0</span></button>
+                  <button class="button button-outline" id="fit-diagram" title="Fit diagram to view">⌗ <span>Fit view</span></button>
+                  <button class="button button-outline" id="toggle-silver-flow" title="View Silver table lineage" aria-pressed="false" hidden>↔ <span>Silver lineage</span></button>
+                </div>
+              </details>
+            </div>
           </section>
 
           <div class="work-area" id="work-area">
@@ -172,15 +175,18 @@
                 <button type="button" class="mini-button" id="overview-show-all-domains">Show all domains</button>
               </div>
             </div>
-            <details class="architecture-add" id="overview-add">
-              <summary class="button button-outline" aria-label="Add to architecture">＋ Add <span aria-hidden="true">▾</span></summary>
-              <div class="architecture-add-actions">
-                <button type="button" class="button button-outline" id="overview-add-domain">Data domain</button>
-                <button type="button" class="button button-outline" id="overview-add-layer">Layer</button>
-                <button type="button" class="button button-outline" id="overview-add-product">Data product</button>
-                <button type="button" class="button button-outline" id="overview-add-use-case">Use case</button>
-              </div>
-            </details>
+            <div class="architecture-map-actions">
+              <button type="button" class="button button-outline" id="show-architecture-issues">Issues <span class="issue-count" id="architecture-issue-count">0</span></button>
+              <details class="architecture-add" id="overview-add">
+                <summary class="button button-outline" aria-label="Add to architecture">＋ Add <span aria-hidden="true">▾</span></summary>
+                <div class="architecture-add-actions">
+                  <button type="button" class="button button-outline" id="overview-add-domain">Data domain</button>
+                  <button type="button" class="button button-outline" id="overview-add-layer">Layer</button>
+                  <button type="button" class="button button-outline" id="overview-add-product">Data product</button>
+                  <button type="button" class="button button-outline" id="overview-add-use-case">Use case</button>
+                </div>
+              </details>
+            </div>
           </div>
           <div class="architecture-grid-scroll" id="architecture-grid-scroll">
             <div class="architecture-grid" id="architecture-grid"><div class="overview-empty" id="architecture-load-status" role="status">Loading architecture…</div></div>
@@ -189,6 +195,16 @@
         <footer class="footer"><span>MEDALLION STUDIO <span class="footer-separator">·</span> ARCHITECTURE MAP</span><span id="footer-source">Local development workspace</span></footer>
       </main>
     </div>
+    <dialog id="architecture-issues" class="modal search-dialog" aria-labelledby="architecture-issues-title">
+      <header class="modal-head">
+        <h2 id="architecture-issues-title">Known issues</h2>
+        <button type="button" class="modal-close" aria-label="Close issues">×</button>
+      </header>
+      <div class="modal-body">
+        <p id="architecture-issue-status" class="search-status" role="status"></p>
+        <div id="architecture-issue-list"></div>
+      </div>
+    </dialog>
     <dialog id="architecture-search" class="modal search-dialog" aria-labelledby="architecture-search-title">
       <section>
         <div class="modal-head">

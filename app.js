@@ -111,11 +111,15 @@ function referenceDisplay(reference, includeColumn = false) {
   return `${sourceTableLabel({ domain, layer: reference.layer, table })}${includeColumn ? ` · ${column?.name ?? "Missing column"}` : ""}`;
 }
 
+function issueBadge(text = "Known issue") {
+  return `<span class="known-issue-badge" title="${esc(text)}" aria-label="${esc(text)}">!</span>`;
+}
+
 function renderInspectorColumn(column) {
   const sourceTables = column.source_tables ?? [];
   const sourceColumns = column.source_columns ?? [];
   const sql = column.transformation_sql ?? "";
-  return `<div class="inspector-field"><span class="${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<code title="${esc(column.description ?? "")}">${esc(column.name)}</code><span>${esc(column.type)}</span><button type="button" class="mini-button view-column-lineage" data-column-id="${esc(column.id)}">View lineage</button>${column.description ? `<small>${esc(column.description)}</small>` : ""}${sourceTables.length ? `<small><strong>Source tables:</strong> ${sourceTables.map(reference => esc(referenceDisplay(reference))).join("; ")}</small>` : ""}${sourceColumns.length ? `<small><strong>Source columns:</strong> ${sourceColumns.map(reference => esc(referenceDisplay(reference, true))).join("; ")}</small>` : ""}${column.transformation_applied ? `<small><strong>Transformation:</strong> ${esc(column.transformation_applied)}</small>` : ""}${sql ? `<button type="button" class="mini-button show-column-sql" aria-expanded="false">Show SQL</button><pre class="column-sql-preview" hidden><code>${esc(sql)}</code></pre>` : ""}</div>`;
+  return `<div class="inspector-field"><span class="${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<code title="${esc(column.description ?? "")}">${esc(column.name)}</code><span>${esc(column.type)}</span><button type="button" class="mini-button view-column-lineage" data-column-id="${esc(column.id)}">View lineage</button>${column.known_issue ? `<small class="known-issue-note"><strong>Known issue</strong> ${esc(column.known_issue)}</small>` : ""}${column.description ? `<small>${esc(column.description)}</small>` : ""}${sourceTables.length ? `<small><strong>Source tables:</strong> ${sourceTables.map(reference => esc(referenceDisplay(reference))).join("; ")}</small>` : ""}${sourceColumns.length ? `<small><strong>Source columns:</strong> ${sourceColumns.map(reference => esc(referenceDisplay(reference, true))).join("; ")}</small>` : ""}${column.transformation_applied ? `<small><strong>Transformation:</strong> ${esc(column.transformation_applied)}</small>` : ""}${sql ? `<button type="button" class="mini-button show-column-sql" aria-expanded="false">Show SQL</button><pre class="column-sql-preview" hidden><code>${esc(sql)}</code></pre>` : ""}</div>`;
 }
 
 function columnLineageKey(reference) {
@@ -564,6 +568,7 @@ function overviewScope() {
 
 function renderArchitectureOverview() {
   const { focused, useCase, domains, products, cases } = overviewScope();
+  $("#architecture-issue-count").textContent = architectureIssues().length;
   $("#map-domain-focus").hidden = !focused;
   $("#map-domain-focus-status").textContent = focused
     ? useCase
@@ -775,6 +780,7 @@ function renderDiagram() {
   $("#empty-state").classList.toggle("hidden", tables.length > 0);
   $("#diagram-summary").textContent = `${tables.length} table${tables.length === 1 ? "" : "s"} · ${layer?.relationships.length ?? 0} relationship${layer?.relationships.length === 1 ? "" : "s"}`;
   $("#relationship-count").textContent = layer?.relationships.length ?? 0;
+  $("#diagram-issue-count").textContent = diagramIssues().length;
   if (!tables.some(table => table.id === state.selectedTableId)) state.selectedTableId = null;
   content.querySelectorAll(".table-card").forEach(card => card.remove());
   tables.forEach((table, index) => {
@@ -787,10 +793,10 @@ function renderDiagram() {
     const visibleColumns = expanded ? table.columns : table.columns.slice(0, 7);
     const columns = visibleColumns.map(column => {
       const selected = state.relationshipStart?.table === table && state.relationshipStart?.column === column;
-      return `<div class="column-row" data-column-id="${esc(column.id)}">${expanded ? '<span class="column-drag-handle" aria-hidden="true" title="Drag to reorder">⠿</span>' : ""}<button type="button" class="column-relationship" aria-label="Select ${esc(table.name)}.${esc(column.name)} for a relationship" aria-pressed="${selected}" title="Select ${esc(column.name)} for a relationship"><span class="key-badge ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<span class="column-name">${esc(column.name)}</span><span class="column-type">${esc(column.type)}</span></button><details class="column-options"><summary aria-label="Options for ${esc(column.name)}" title="Column options">…</summary><div class="column-actions"><button type="button" class="button button-outline column-lineage-button">View lineage</button></div></details>${expanded ? `<button type="button" class="column-delete" title="Delete column" aria-label="Delete column ${esc(column.name)}">🗑</button>` : ""}</div>`;
+      return `<div class="column-row" data-column-id="${esc(column.id)}">${expanded ? '<span class="column-drag-handle" aria-hidden="true" title="Drag to reorder">⠿</span>' : ""}<button type="button" class="column-relationship" aria-label="Select ${esc(table.name)}.${esc(column.name)} for a relationship" aria-pressed="${selected}" title="Select ${esc(column.name)} for a relationship"><span class="key-badge ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<span class="column-name">${esc(column.name)}</span>${column.known_issue ? issueBadge() : ""}<span class="column-type">${esc(column.type)}</span></button><details class="column-options"><summary aria-label="Options for ${esc(column.name)}" title="Column options">…</summary><div class="column-actions"><button type="button" class="button button-outline column-lineage-button">View lineage</button></div></details>${expanded ? `<button type="button" class="column-delete" title="Delete column" aria-label="Delete column ${esc(column.name)}">🗑</button>` : ""}</div>`;
     }).join("");
     const expandLabel = expanded ? `Collapse ${table.name} columns` : `Expand ${table.name} to show all columns`;
-    card.innerHTML = `<div class="table-card-head"><span class="table-type-icon">▤</span><span class="table-name">${esc(table.name)}</span><button class="table-expand" type="button" aria-expanded="${expanded}" title="${esc(expandLabel)}" aria-label="${esc(expandLabel)}">☝︎</button><button class="table-menu" title="Edit table" aria-label="Edit table">···</button></div>${state.layer === "bronze" && table.source_system ? `<div class="table-source-system-label">⌘ ${esc(table.source_system)}</div>` : ""}${columns}${!expanded && table.columns.length > 7 ? `<div class="column-row"><span class="key-badge empty"></span><span class="column-name">+ ${table.columns.length - 7} more columns</span></div>` : ""}<div class="table-card-foot">${table.columns.length} column${table.columns.length === 1 ? "" : "s"}</div>`;
+    card.innerHTML = `<div class="table-card-head"><span class="table-type-icon">▤</span><span class="table-name">${esc(table.name)}</span>${table.known_issue ? issueBadge() : table.columns.some(column => column.known_issue) ? issueBadge("Contains columns with known issues") : ""}<button class="table-expand" type="button" aria-expanded="${expanded}" title="${esc(expandLabel)}" aria-label="${esc(expandLabel)}">☝︎</button><button class="table-menu" title="Edit table" aria-label="Edit table">···</button></div>${state.layer === "bronze" && table.source_system ? `<div class="table-source-system-label">⌘ ${esc(table.source_system)}</div>` : ""}${columns}${!expanded && table.columns.length > 7 ? `<div class="column-row"><span class="key-badge empty"></span><span class="column-name">+ ${table.columns.length - 7} more columns</span></div>` : ""}<div class="table-card-foot">${table.columns.length} column${table.columns.length === 1 ? "" : "s"}</div>`;
     card.addEventListener("click", event => {
       if (card.dataset.tableDragged) { delete card.dataset.tableDragged; return; }
       if (card.dataset.columnReordered) { delete card.dataset.columnReordered; return; }
@@ -1057,6 +1063,7 @@ function renderInspector() {
   inspector.innerHTML = `<div class="inspector-heading"><h2><span class="table-type-icon">▤</span>${esc(table.name)}</h2><div class="inspector-actions"><button class="mini-button" data-edit>Edit</button><button class="mini-button delete" data-delete>Delete</button></div></div>
     ${state.layer === "bronze" ? `<div class="inspector-label">SOURCE SYSTEM</div><div class="inspector-description">${esc(table.source_system || "Not assigned")}</div>` : ""}
     <div class="inspector-label">DESCRIPTION</div><div class="inspector-description">${esc(table.description || "No description added.")}</div>
+    ${table.known_issue ? `<p class="known-issue-note"><strong>Known issue</strong> ${esc(table.known_issue)}</p>` : ""}
     <div class="inspector-label">OVERVIEW</div><div class="inspector-stat"><span>Columns</span><strong>${table.columns.length}</strong></div><div class="inspector-stat"><span>Relationships</span><strong>${rels.length}</strong></div>
     <div class="inspector-label">COLUMNS</div><div class="inspector-fields">${table.columns.map(renderInspectorColumn).join("")}</div>
     ${rels.length ? `<div class="inspector-label">RELATIONSHIPS</div>${rels.map(relation => { const from = currentLayer().tables.find(item => item.id === relation.fromTable); const to = currentLayer().tables.find(item => item.id === relation.toTable); const fromColumn = from?.columns.find(column => column.id === relation.fromColumn); const toColumn = to?.columns.find(column => column.id === relation.toColumn); return `<div class="inspector-rel"><span>${esc(relation.cardinality || "1 : N")} · ${esc(from?.name ?? "Unknown table")}.${esc(fromColumn?.name ?? "?")} → ${esc(to?.name ?? "Unknown table")}.${esc(toColumn?.name ?? "?")}</span><button type="button" class="mini-button delete remove-relationship" data-relationship-id="${esc(relation.id)}" aria-label="Remove relationship">Remove</button></div>`; }).join("")}` : ""}`;
@@ -1715,6 +1722,7 @@ function saveTableForm(form, table) {
   const parsedColumns = rows.map(row => ({
     id: row.dataset.id || makeId(), name: $(".column-name-input", row).value.trim(), type: $(".column-type-input", row).value.trim() || "TEXT",
     description: $(".column-description-input", row).value.trim(),
+    known_issue: $(".column-issue-input", row).value.trim(),
     source_tables: selectedJsonValues($(".source-tables-input", row)),
     source_columns: selectedJsonValues($(".source-columns-input", row)),
     transformation_applied: $(".transformation-input", row).value.trim(),
@@ -1743,10 +1751,14 @@ function saveTableForm(form, table) {
       throw new Error(`Select the source table for every source column on "${column.name}".`);
     }
   }
+  const fields = {
+    name, description: form.get("description").trim(), known_issue: form.get("known_issue").trim(),
+    columns: parsedColumns, ...(state.layer === "bronze" ? { source_system: sourceSystem } : {})
+  };
   let savedTable = table;
-  if (savedTable) Object.assign(savedTable, { name, description: form.get("description").trim(), columns: parsedColumns, ...(state.layer === "bronze" ? { source_system: sourceSystem } : {}) });
+  if (savedTable) Object.assign(savedTable, fields);
   else {
-    savedTable = { id: makeId(), name, description: form.get("description").trim(), x: 30 + currentLayer().tables.length % 3 * 260, y: 28 + Math.floor(currentLayer().tables.length / 3) * 230, columns: parsedColumns, ...(state.layer === "bronze" ? { source_system: sourceSystem } : {}) };
+    savedTable = { id: makeId(), x: 30 + currentLayer().tables.length % 3 * 260, y: 28 + Math.floor(currentLayer().tables.length / 3) * 230, ...fields };
     currentLayer().tables.push(savedTable);
   }
   state.selectedTableId = savedTable.id;
@@ -1767,6 +1779,8 @@ function openTableModal(table = null) {
     ${sourceSystemField}
     <label class="field-label" for="table-editor-description">Description</label>
     <textarea class="field-textarea" id="table-editor-description" name="description" placeholder="Describe this table">${esc(activeTable?.description ?? "")}</textarea>
+    <label class="field-label" for="table-editor-issue">Known issue <span class="optional-label">optional</span></label>
+    <textarea class="field-textarea" id="table-editor-issue" name="known_issue" rows="2" placeholder="Describe what someone should watch for">${esc(activeTable?.known_issue ?? "")}</textarea>
   </div>
   <section class="table-column-section" aria-labelledby="table-columns-title">
     <div class="table-column-toolbar">
@@ -1818,6 +1832,7 @@ function openTableModal(table = null) {
     $(".column-summary-type", row).textContent = $(".column-type-input", row).value.trim() || "TEXT";
     $(".column-summary-flags", row).textContent = [["pk", "PK"], ["fk", "FK"], ["cde", "CDE"]]
       .filter(([flag]) => $(`.column-${flag}`, row).checked).map(([, label]) => label).join(" · ");
+    $(".column-summary-issue", row).hidden = !$(".column-issue-input", row).value.trim();
     $(".column-remove", row).setAttribute("aria-label", name ? `Delete column ${name}` : "Delete new column");
   };
   filterColumns();
@@ -1841,7 +1856,7 @@ function openTableModal(table = null) {
     ($(".column-editor-row:not([hidden]) > summary", editor) ?? addColumn).focus();
   });
   editor.addEventListener("input", event => {
-    if (event.target.matches(".column-name-input, .column-type-input, .column-pk, .column-fk, .column-cde")) {
+    if (event.target.matches(".column-name-input, .column-type-input, .column-pk, .column-fk, .column-cde, .column-issue-input")) {
       const row = event.target.closest(".column-editor-row");
       if (event.target.matches(".column-name-input")) {
         event.target.removeAttribute("aria-invalid");
@@ -2090,6 +2105,7 @@ function columnRow(column, layerName, excludedTableId = null, open = false) {
       <strong class="column-summary-name">${esc(name)}</strong>
       <span class="column-summary-type">${esc(column.type || "TEXT")}</span>
       <span class="column-summary-flags">${flags}</span>
+      <span class="column-summary-issue"${column.known_issue ? "" : " hidden"}>${issueBadge()}</span>
       <button type="button" class="column-delete column-remove" title="Delete column" aria-label="${esc(column.name ? `Delete column ${column.name}` : "Delete new column")}">🗑</button>
     </summary>
     <div class="column-editor-panel">
@@ -2097,6 +2113,7 @@ function columnRow(column, layerName, excludedTableId = null, open = false) {
         <label>Column name<input class="field-input column-name-input" placeholder="column_name" value="${esc(column.name)}"><span class="form-error column-name-error" hidden></span></label>
         <label>Data type<input class="field-input column-type-input" placeholder="TEXT" value="${esc(column.type)}"></label>
         <label class="column-description-field">Description <span class="optional-label">optional</span><textarea class="field-textarea column-description-input" rows="2" placeholder="Describe this column">${esc(column.description ?? "")}</textarea></label>
+        <label class="column-description-field">Known issue <span class="optional-label">optional</span><textarea class="field-textarea column-issue-input" rows="2" placeholder="Describe what someone should watch for">${esc(column.known_issue ?? "")}</textarea></label>
       </div>
       <fieldset class="column-flags">
         <legend>Column properties</legend>
@@ -2784,13 +2801,78 @@ function openSearchDestination(result) {
       reveal(target.column && card ? $(selector("data-column-id", target.column), card) : card);
       if (target.column) {
         const inspectorField = $(selector("data-column-id", target.column), $("#inspector"))?.closest(".inspector-field");
-        if (result.snippets.some(item => item.field === "transformation_sql")) {
+        if (result.snippets?.some(item => item.field === "transformation_sql")) {
           if (inspectorField) $(".show-column-sql", inspectorField)?.click();
         }
         inspectorField?.scrollIntoView({ block: "nearest" });
       }
     } else {
       reveal($("#domain-title"));
+    }
+  });
+}
+
+function architectureIssues(containers = modelContainers(), onlyLayer) {
+  const issues = [];
+  for (const container of containers) {
+    for (const [layer, model] of Object.entries(container.layers)) {
+      if (onlyLayer && layer !== onlyLayer) continue;
+      for (const table of model.tables) {
+        const target = { container: container.id, layer, table: table.id, product: layer === "gold" };
+        const context = `${container.name} / ${layerLabel(layer)}`;
+        if (table.known_issue) {
+          issues.push({ name: table.name, kind: "Table", context, note: table.known_issue, target });
+        }
+        for (const column of table.columns) {
+          if (column.known_issue) {
+            issues.push({ name: `${table.name}.${column.name}`, kind: "Column", context, note: column.known_issue,
+              target: { ...target, column: column.id } });
+          }
+        }
+      }
+    }
+  }
+  return issues;
+}
+
+function diagramIssues() {
+  const container = currentModelContainer();
+  return container ? architectureIssues([container], state.layer) : [];
+}
+
+function initializeArchitectureIssues() {
+  const dialog = $("#architecture-issues");
+  const list = $("#architecture-issue-list");
+  const status = $("#architecture-issue-status");
+  let issues = [];
+  const open = scoped => {
+    if (!state.architecture) return;
+    issues = scoped ? diagramIssues() : architectureIssues();
+    $("#architecture-issues-title").textContent = scoped ? "Known issues in this ERD" : "Known issues";
+    status.textContent = issues.length ? "" : scoped ? "No known issues in this ERD." : "No known issues recorded.";
+    list.innerHTML = issues.map((issue, index) => `<details class="architecture-issue-item">
+      <summary>
+        <span><strong>${esc(issue.name)}</strong><small>${esc(issue.context)}</small></span>
+        <span class="issue-kind">${issue.kind}</span>
+      </summary>
+      <div class="architecture-issue-detail">
+        <p class="known-issue-note">${esc(issue.note)}</p>
+        <button type="button" class="button button-outline" data-open-issue="${index}">Open ERD ↗</button>
+      </div>
+    </details>`).join("");
+    dialog.showModal();
+  };
+  $("#show-architecture-issues").addEventListener("click", () => open(false));
+  $("#show-diagram-issues").addEventListener("click", () => open(true));
+  $(".modal-close", dialog).addEventListener("click", () => dialog.close());
+  list.addEventListener("click", event => {
+    const button = event.target.closest("[data-open-issue]");
+    if (!button) return;
+    try {
+      openSearchDestination(issues[Number(button.dataset.openIssue)]);
+      dialog.close();
+    } catch (error) {
+      status.textContent = error.message;
     }
   });
 }
@@ -3138,4 +3220,5 @@ $("#silver-flow-standardized").addEventListener("scroll", renderSilverFlowLinks,
 $("#silver-flow-integrated").addEventListener("scroll", renderSilverFlowLinks, { passive: true });
 
 initializeArchitectureSearch();
+initializeArchitectureIssues();
 initialize();

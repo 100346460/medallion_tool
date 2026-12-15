@@ -813,6 +813,8 @@ def validate_document(document):
                 source_system = table.get("source_system")
                 if not isinstance(source_system, str) or not source_system.strip() or source_system.strip().casefold() not in source_systems:
                     raise ValueError("Every Bronze table source_system must match one of its domain's source systems.")
+            if "known_issue" in table and not isinstance(table["known_issue"], str):
+                raise ValueError("Table known issues must be text.")
             if table["id"] in table_ids:
                 raise ValueError("Table ids must be unique within a layer.")
             table_ids.add(table["id"])
@@ -823,6 +825,8 @@ def validate_document(document):
                 if column["id"] in column_ids:
                     raise ValueError("Column ids must be unique within a table.")
                 column_ids.add(column["id"])
+                if "known_issue" in column and not isinstance(column["known_issue"], str):
+                    raise ValueError("Column known issues must be text.")
                 if "transformation_sql" in column and not isinstance(column["transformation_sql"], str):
                     raise ValueError("Column transformation_sql must be text.")
             table_index[(container["id"], layer_name, table["id"])] = (table, column_ids)
