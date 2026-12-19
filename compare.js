@@ -88,6 +88,21 @@ function comparisonSources(snapshot) {
   }))].sort().join("\n");
 }
 
+function comparisonTransformation(steps = [], sources) {
+  const numbers = new Map(steps.map((step, i) => [step.id, i + 1]));
+  const column = ([id, column_id]) => {
+    const source = steps[numbers.get(id) - 1];
+    return source.alias + " · " + sources([{ ...source.ref, column_id }]);
+  };
+  return steps.map((step, i) => {
+    const description = step.kind === "SOURCE" ? sources([step.ref]) + " AS " + step.alias :
+      step.inputs.map(id => "#" + numbers.get(id)).join(" + ") + " · " +
+      step.conditions.map((c, j) => (j ? c.logic + " " : "") +
+        (c.sql ?? (column(c.left) + " = " + column(c.right)))).join(" ");
+    return [i + 1, step.kind, description, step.note].filter(Boolean).join(" ");
+  }).join("\n");
+}
+
 function comparisonKeys(column) {
   return [["pk", "Primary key"], ["fk", "Foreign key"], ["cde", "Critical data element"]]
     .filter(([key]) => column[key]).map(([, label]) => label).join(", ");
@@ -162,8 +177,9 @@ function compareModelScope(inventories, sources, domains, layers) {
       return (model?.tables ?? []).map(table => ({ ...table, id: mixed ? JSON.stringify([container.id, table.id]) : table.id, container: shared ? container.name : "", containerId: container.id, layerId: layers[index].id, tableId: table.id }));
     }));
     for (const [left, right] of comparisonPairs(...items)) {
-      const fields = comparisonFields(...[left, right].map(table => table ? [
-        ["Name", table.name], ["Description", table.description], ["Known issue", table.known_issue], ["Source system", table.source_system]
+      const fields = comparisonFields(...[left, right].map((table, index) => table ? [
+        ["Name", table.name], ["Description", table.description], ["Known issue", table.known_issue], ["Source system", table.source_system],
+        ["Table transformation", comparisonTransformation(table.transformation, sources[index])]
       ] : []));
       const columns = comparisonPairs(left?.columns ?? [], right?.columns ?? []).map(([reference, comparison]) => {
         const fields = comparisonFields(comparisonColumnFields(reference, sources[0]), comparisonColumnFields(comparison, sources[1]));

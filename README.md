@@ -60,3 +60,30 @@ domain,data_product,layer,source_system,table_name,table_description,column_name
 ```
 
 Add one row per column. Repeat the domain or data product, layer, table name, table description, and (for Bronze tables) source system for each column in the same table. Set `domain` for Bronze and Silver rows, or `data_product` for Gold rows; only the relevant field needs a value. `layer` accepts `bronze`, `silver_standardized`, `silver_integrated`, or `gold`. `source_system` must match one of that domain's configured source systems for Bronze tables; leave it blank for other layers. Key, CDE, and nullable fields accept `true`/`false`, `yes`/`no`, or `1`/`0`; blank key and CDE flags default to false and blank nullable flags default to true. The source lineage and transformation fields are optional; older CSVs without them remain supported. Separate multiple `source_tables` and `source_columns` references with semicolons. Use `model / layer / table` for each source table and `model / layer / table / column` for each source column, where model is a domain or data product name. Every source column must also list its table in `source_tables`. Source references are resolved against existing models and tables in the same import, and must point to a current or preceding layer. `transformation_applied` is free text and `transformation_sql` is a raw SQL expression displayed on demand; the app does not execute this SQL. A table must not already exist in its domain or data product and layer. The import validates the whole file before saving, so invalid data does not partially import.
+
+### Table transformations
+
+Select a table header in the ERD and choose **Define transformation** in the inspector. You can also open **Transformation** from the table editor. Apply the draft and save the table when using that route.
+
+- Start with **+ Source** or use **+ Join** to create the first pair of sources. A star marks tables already referenced by column lineage. Use unique aliases for multiple occurrences of a table.
+- Choose INNER, LEFT, RIGHT or FULL and select a column on each side. Switch a condition to **SQL** for other predicates. Additional conditions support AND and OR with SQL precedence.
+- **Filter here** inserts a filter directly after a step, including before an existing join. **+ Filter** appends one. Enter a predicate using the displayed aliases, without the WHERE keyword.
+- For independent branches, add their sources and combine each pair before joining the two results. Every step feeds one subsequent step except the final result. Use the arrows to reorder independent steps.
+- Review **Diagram**, **Steps** or **SQL** before saving. Click a node for its full condition and business description. The ERD card badge reopens the diagram.
+- **Export JSON** and **Import JSON** transfer a transformation between tables using the same architecture source IDs. Import replaces the draft. Cancel to discard it.
+
+SQL previews show the join and filter logic with all source columns. They use model table names and may need schema qualification or dialect adjustments. Intermediate filters on joined branches use a one-row inner join to keep aliases visible. The app never executes the SQL. Column picker references follow renames and block deletion. Free-text SQL is stored verbatim, so review it after changing column names or aliases.
+
+#### Importing a transformation
+
+Open **Edit → Import JSON** for a downloadable example and a lookup of source table and column IDs available to the current target. Use a nonempty UTF-8 JSON array. Every step has a unique string `id`, a case-sensitive `kind`, and an optional string `note`.
+
+| Kind | Required additional fields |
+| --- | --- |
+| SOURCE | `alias` and `ref` containing `domain_id`, `layer`, and `table_id` |
+| INNER, LEFT, RIGHT, FULL | `inputs` containing two earlier step IDs and a nonempty `conditions` array |
+| FILTER | `inputs` containing one earlier step ID and a nonempty `conditions` array |
+
+Each condition requires `logic` (AND or OR, ignored for the first condition). Supply either a nonempty `sql` string or, for joins, both `left` and `right` in the form `["source-step-id", "column-id"]`. Use the original SOURCE step ID even when an input passes through a filter. Each step output can feed one later step. All branches must combine into a single result.
+
+The importer rejects duplicate keys, unexpected fields, invalid values and unresolved structured references. Correct the reported field and select the updated file again. **Replace draft** only becomes available after validation. Review custom SQL separately before saving.

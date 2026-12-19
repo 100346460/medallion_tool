@@ -365,6 +365,9 @@ function lineageDependents(target, columnId = null, excludedContainerId = null) 
     if (domain.id === excludedContainerId) continue;
     for (const layer of architectureLayers()) {
       for (const table of domain.layers[layer]?.tables ?? []) {
+        if (transformations.depends(table, target, columnId)) {
+          dependents.push(`${domain.name} / ${layerLabel(layer)} / ${table.name} transformation`);
+        }
         for (const column of table.columns) {
           const usesTable = (column.source_tables ?? []).some(reference => sameTableReference(reference, target));
           const usesColumn = (column.source_columns ?? []).some(reference => (
@@ -796,10 +799,11 @@ function renderDiagram() {
       return `<div class="column-row" data-column-id="${esc(column.id)}">${expanded ? '<span class="column-drag-handle" aria-hidden="true" title="Drag to reorder">⠿</span>' : ""}<button type="button" class="column-relationship" aria-label="Select ${esc(table.name)}.${esc(column.name)} for a relationship" aria-pressed="${selected}" title="Select ${esc(column.name)} for a relationship"><span class="key-badge ${column.fk ? "fk-badge" : ""}">${column.pk ? "PK" : column.fk ? "FK" : ""}</span>${column.cde ? '<span class="cde-badge">CDE</span>' : ""}<span class="column-name">${esc(column.name)}</span>${column.known_issue ? issueBadge() : ""}<span class="column-type">${esc(column.type)}</span></button><details class="column-options"><summary aria-label="Options for ${esc(column.name)}" title="Column options">…</summary><div class="column-actions"><button type="button" class="button button-outline column-lineage-button">View lineage</button></div></details>${expanded ? `<button type="button" class="column-delete" title="Delete column" aria-label="Delete column ${esc(column.name)}">🗑</button>` : ""}</div>`;
     }).join("");
     const expandLabel = expanded ? `Collapse ${table.name} columns` : `Expand ${table.name} to show all columns`;
-    card.innerHTML = `<div class="table-card-head"><span class="table-type-icon">▤</span><span class="table-name">${esc(table.name)}</span>${table.known_issue ? issueBadge() : table.columns.some(column => column.known_issue) ? issueBadge("Contains columns with known issues") : ""}<button class="table-expand" type="button" aria-expanded="${expanded}" title="${esc(expandLabel)}" aria-label="${esc(expandLabel)}">☝︎</button><button class="table-menu" title="Edit table" aria-label="Edit table">···</button></div>${state.layer === "bronze" && table.source_system ? `<div class="table-source-system-label">⌘ ${esc(table.source_system)}</div>` : ""}${columns}${!expanded && table.columns.length > 7 ? `<div class="column-row"><span class="key-badge empty"></span><span class="column-name">+ ${table.columns.length - 7} more columns</span></div>` : ""}<div class="table-card-foot">${table.columns.length} column${table.columns.length === 1 ? "" : "s"}</div>`;
+    card.innerHTML = `<div class="table-card-head"><span class="table-type-icon">▤</span><span class="table-name">${esc(table.name)}</span>${table.known_issue ? issueBadge() : table.columns.some(column => column.known_issue) ? issueBadge("Contains columns with known issues") : ""}<button class="table-expand" type="button" aria-expanded="${expanded}" title="${esc(expandLabel)}" aria-label="${esc(expandLabel)}">☝︎</button><button class="table-menu" title="Edit table" aria-label="Edit table">···</button></div>${state.layer === "bronze" && table.source_system ? `<div class="table-source-system-label">⌘ ${esc(table.source_system)}</div>` : ""}${columns}${!expanded && table.columns.length > 7 ? `<div class="column-row"><span class="key-badge empty"></span><span class="column-name">+ ${table.columns.length - 7} more columns</span></div>` : ""}<div class="table-card-foot">${table.transformation?.length ? `<button class="tf-badge" type="button" title="View transformation">${transformations.counts(table)}</button>` : ""}${table.columns.length} column${table.columns.length === 1 ? "" : "s"}</div>`;
     card.addEventListener("click", event => {
       if (card.dataset.tableDragged) { delete card.dataset.tableDragged; return; }
       if (card.dataset.columnReordered) { delete card.dataset.columnReordered; return; }
+      if (event.target.closest(".tf-badge")) { transformations.open(table); return; }
       if (event.target.closest(".table-menu")) { openTableModal(table); return; }
       if (event.target.closest(".table-expand, .table-card-head")) {
         state.selectedTableId = table.id;
@@ -866,7 +870,7 @@ function silverFlowData() {
   const standardizedByKey = new Map(standardized.map(entry => [JSON.stringify(tableReference(entry)), entry]));
   const integratedSources = new Map(integrated.map(entry => {
     const references = new Map();
-    for (const column of entry.table.columns) {
+    for (const column of [...entry.table.columns, { source_tables: transformations.refs(entry.table) }]) {
       for (const reference of [...(column.source_tables ?? []), ...(column.source_columns ?? [])]) {
         if (reference.layer === "silver_standardized") {
           const source = standardizedByKey.get(JSON.stringify({
@@ -1062,11 +1066,15 @@ function renderInspector() {
   const rels = currentLayer().relationships.filter(relation => relation.fromTable === table.id || relation.toTable === table.id);
   inspector.innerHTML = `<div class="inspector-heading"><h2><span class="table-type-icon">▤</span>${esc(table.name)}</h2><div class="inspector-actions"><button class="mini-button" data-edit>Edit</button><button class="mini-button delete" data-delete>Delete</button></div></div>
     ${state.layer === "bronze" ? `<div class="inspector-label">SOURCE SYSTEM</div><div class="inspector-description">${esc(table.source_system || "Not assigned")}</div>` : ""}
+    ${transformations.inspector(table)}
     <div class="inspector-label">DESCRIPTION</div><div class="inspector-description">${esc(table.description || "No description added.")}</div>
     ${table.known_issue ? `<p class="known-issue-note"><strong>Known issue</strong> ${esc(table.known_issue)}</p>` : ""}
     <div class="inspector-label">OVERVIEW</div><div class="inspector-stat"><span>Columns</span><strong>${table.columns.length}</strong></div><div class="inspector-stat"><span>Relationships</span><strong>${rels.length}</strong></div>
     <div class="inspector-label">COLUMNS</div><div class="inspector-fields">${table.columns.map(renderInspectorColumn).join("")}</div>
     ${rels.length ? `<div class="inspector-label">RELATIONSHIPS</div>${rels.map(relation => { const from = currentLayer().tables.find(item => item.id === relation.fromTable); const to = currentLayer().tables.find(item => item.id === relation.toTable); const fromColumn = from?.columns.find(column => column.id === relation.fromColumn); const toColumn = to?.columns.find(column => column.id === relation.toColumn); return `<div class="inspector-rel"><span>${esc(relation.cardinality || "1 : N")} · ${esc(from?.name ?? "Unknown table")}.${esc(fromColumn?.name ?? "?")} → ${esc(to?.name ?? "Unknown table")}.${esc(toColumn?.name ?? "?")}</span><button type="button" class="mini-button delete remove-relationship" data-relationship-id="${esc(relation.id)}" aria-label="Remove relationship">Remove</button></div>`; }).join("")}` : ""}`;
+  inspector.querySelectorAll("[data-tf]").forEach(button => {
+    button.onclick = () => transformations.open(table, button.dataset.tf);
+  });
   $("[data-edit]", inspector).addEventListener("click", () => openTableModal(table));
   $("[data-delete]", inspector).addEventListener("click", () => deleteTable(table));
   inspector.querySelectorAll(".remove-relationship").forEach(button => button.addEventListener("click", () => {
@@ -1345,7 +1353,7 @@ function moveDomainLayer(layer, direction) {
   for (const container of modelContainers()) {
     for (const [targetLayer, model] of Object.entries(container.layers)) {
       for (const table of model.tables) {
-        const invalid = table.columns.some(column =>
+        const invalid = transformations.refs(table).some(r => positions.get(r.layer) > positions.get(targetLayer)) || table.columns.some(column =>
           [...(column.source_tables ?? []), ...(column.source_columns ?? [])]
             .some(reference => positions.get(reference.layer) > positions.get(targetLayer))
         );
@@ -1373,7 +1381,7 @@ function removeDomainLayer(layer) {
   for (const container of modelContainers()) {
     for (const [targetLayer, model] of Object.entries(container.layers)) {
       if (targetLayer === layer) continue;
-      const dependent = model.tables.find(table => table.columns.some(column =>
+      const dependent = model.tables.find(table => transformations.refs(table).some(r => r.layer === layer) || table.columns.some(column =>
         [...(column.source_tables ?? []), ...(column.source_columns ?? [])].some(reference => reference.layer === layer)
       ));
       if (dependent) {
@@ -1426,7 +1434,7 @@ function openDomainModal(domain = null) {
     }
     const referencedTables = architectureLayers().flatMap(layer => (domain.layers[layer]?.tables ?? []).filter(table => lineageDependents({ domain_id: domain.id, layer, table_id: table.id }).length));
     if (referencedTables.length) {
-      alert("This domain contains tables referenced by column lineage. Remove those source references before deleting the domain.");
+      alert("This domain contains tables referenced by lineage or a transformation. Remove those source references before deleting the domain.");
       return;
     }
     if (!confirm(`Delete the "${domain.name}" domain and all of its layer models?`)) return;
@@ -1479,7 +1487,7 @@ function openDataProductModal(product = null) {
       table_id: table.id
     }, null, product.id));
     if (dependents.length) {
-      alert(`Cannot delete this data product because its Gold tables are referenced by downstream column lineage:\n${dependents.join("\n")}\nRemove those source references first.`);
+      alert(`Cannot delete this data product because its Gold tables are referenced by downstream lineage or transformations:\n${dependents.join("\n")}\nRemove those source references first.`);
       return;
     }
     if (!confirm(`Delete the "${product.name}" data product and its Gold tables?`)) return;
@@ -1511,9 +1519,9 @@ function openUseCaseModal(useCase = null) {
     if (useCases().some(item => item.id !== useCase?.id && item.name.trim().toLowerCase() === name.toLowerCase())) {
       throw new Error("A use case with this name already exists.");
     }
-    if (useCase?.layers.use_case.tables.some(table => table.columns.some(column =>
+    if (useCase?.layers.use_case.tables.some(table => transformations.refs(table).some(r => r.layer === "gold" && !productIds.includes(r.domain_id)) || table.columns.some(column =>
       (column.source_tables ?? []).some(reference => reference.layer === "gold" && !productIds.includes(reference.domain_id))
-    ))) throw new Error("Update column lineage before removing a Gold data product used by it.");
+    ))) throw new Error("Update lineage and transformations before removing a Gold data product used by it.");
     const fields = { name, description: form.get("description").trim(), product_ids: productIds };
     if (useCase) {
       Object.assign(useCase, fields);
@@ -1578,6 +1586,8 @@ function openCopyLayerModal() {
       throw new Error("The selected source or destination layer no longer exists.");
     }
     const copiedLayer = JSON.parse(JSON.stringify(source));
+    transformations.checkCopy(copiedLayer, { domain_id: sourceDomainId, layer: sourceLayerName },
+      { domain_id: targetDomainId, layer: targetLayerName });
     if (targetLayerName === "bronze") {
       const targetSources = new Set((targetDomain.source_systems ?? []).map(item => item.toLowerCase()));
       const incompatibleTables = copiedLayer.tables.filter(table => (
@@ -1735,7 +1745,7 @@ function saveTableForm(form, table) {
     for (const column of table.columns) {
       if (!parsedColumns.some(item => item.id === column.id)) {
         if (lineageDependents(target, column.id).length) {
-          throw new Error(`Column "${column.name}" is referenced by other column lineage. Remove those source-column references first.`);
+          throw new Error(`Column "${column.name}" is referenced by lineage or a transformation. Remove those references first.`);
         }
         if (currentLayer().relationships.some(relation => (
           relation.fromTable === table.id && relation.fromColumn === column.id
@@ -1753,6 +1763,7 @@ function saveTableForm(form, table) {
   }
   const fields = {
     name, description: form.get("description").trim(), known_issue: form.get("known_issue").trim(),
+    transformation: JSON.parse(form.get("transformation")),
     columns: parsedColumns, ...(state.layer === "bronze" ? { source_system: sourceSystem } : {})
   };
   let savedTable = table;
@@ -1786,6 +1797,8 @@ function openTableModal(table = null) {
     <div class="table-column-toolbar">
       <h3 id="table-columns-title">Columns <span id="table-column-count"></span></h3>
       <div class="table-editor-actions">
+        <input type="hidden" name="transformation" value="${esc(JSON.stringify(activeTable?.transformation ?? []))}">
+        <button type="button" class="button button-outline" id="edit-transformation">Transformation</button>
         <button type="button" class="button button-outline" id="edit-upstream-sources">Edit upstream sources</button>
         <button type="button" class="button button-primary" id="add-column">＋ Add column</button>
       </div>
@@ -1796,6 +1809,15 @@ function openTableModal(table = null) {
   </section>`;
   showModal(activeTable ? "Edit table" : "Add table to " + layerLabel(state.layer), content, form => saveTableForm(form, activeTable), activeTable ? "Save changes" : "Create table");
   const editor = $("#column-editor");
+  $("#edit-transformation").onclick = () => {
+    const draft = $('input[name="transformation"]');
+    const columns = [...editor.querySelectorAll(".source-tables-input")].map(select => ({ source_tables: selectedJsonValues(select) }));
+    transformations.open({ id: activeTable?.id, name: $("#table-editor-name").value, columns,
+      transformation: JSON.parse(draft.value) }, "Edit", steps => {
+      draft.value = JSON.stringify(steps);
+      $("#edit-transformation").textContent = "Transformation · " + steps.length + " steps";
+    });
+  };
   const addColumn = $("#add-column");
   const search = $("#table-column-search");
   const filterColumns = () => {
@@ -2493,7 +2515,7 @@ function canDeleteTableColumn(table, column, columnCount = table.columns.length)
   const target = { domain_id: currentModelId(), layer: state.layer, table_id: table.id };
   const dependents = lineageDependents(target, column.id);
   if (dependents.length) {
-    alert(`Cannot delete column "${column.name}" because it is referenced by downstream column lineage:\n${dependents.join("\n")}\nRemove those source-column references first.`);
+    alert(`Cannot delete column "${column.name}" because it is referenced by downstream lineage or transformations:\n${dependents.join("\n")}\nRemove those references first.`);
     return false;
   }
   const relationshipDependents = currentLayer().relationships.filter(relation => (
@@ -2524,7 +2546,7 @@ function deleteTableColumn(table, column) {
 function deleteTable(table) {
   const dependents = lineageDependents({ domain_id: currentModelId(), layer: state.layer, table_id: table.id });
   if (dependents.length) {
-    alert(`Cannot delete "${table.name}" while it is referenced by column lineage. Remove those source references first.`);
+    alert(`Cannot delete "${table.name}" while it is referenced by lineage or a transformation. Remove those source references first.`);
     return;
   }
   if (!confirm(`Delete table "${table.name}" and its relationships?`)) return;

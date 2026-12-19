@@ -763,6 +763,75 @@ def normalize_document(document):
     return document
 
 
+def check_transform_keys(record, required, optional=()):
+    unknown = record.keys() - set(required) - set(optional)
+    missing = set(required) - record.keys()
+    if unknown:
+        raise ValueError(f"Unknown transformation field {sorted(unknown)[0]!r}.")
+    if missing:
+        raise ValueError(f"Missing transformation field {sorted(missing)[0]!r}.")
+
+
+def transformation_sources(steps):
+    """Validate the operation tree and expose its references to normal lineage checks."""
+    if not isinstance(steps, list):
+        raise ValueError("Transformation steps must be a list.")
+    available, sources, aliases, seen = {}, {}, set(), set()
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("note", ""), str):
+            raise ValueError("Invalid transformation step or description.")
+        key, kind = step.get("id"), step.get("kind")
+        if not isinstance(key, str) or not key.strip() or key in seen:
+            raise ValueError("Transformation steps need unique ids.")
+        seen.add(key)
+        fields = ("alias", "ref") if kind == "SOURCE" else ("inputs", "conditions")
+        check_transform_keys(step, ("id", "kind", *fields), ("note",))
+        if kind == "SOURCE":
+            alias = step.get("alias")
+            if (not isinstance(alias, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", alias)
+                    or alias.lower() in aliases or not isinstance(step.get("ref"), dict)):
+                raise ValueError("Each source needs a table and a unique SQL alias.")
+            check_transform_keys(step["ref"], ("domain_id", "layer", "table_id"))
+            aliases.add(alias.lower())
+            sources[key] = {"source_tables": [step["ref"]], "source_columns": []}
+            available[key] = {key}
+            continue
+        inputs, conditions = step.get("inputs"), step.get("conditions")
+        if (kind not in ("INNER", "LEFT", "RIGHT", "FULL", "FILTER")
+                or not isinstance(inputs, list) or len(inputs) != (1 if kind == "FILTER" else 2)
+                or not isinstance(conditions, list) or not conditions):
+            raise ValueError("Invalid transformation operation, inputs or conditions.")
+        branches = []
+        for item in inputs:
+            if not isinstance(item, str) or item not in available:
+                raise ValueError("Each input must be an unused earlier step.")
+            branches.append(available.pop(item))
+        for condition in conditions:
+            if not isinstance(condition, dict) or condition.get("logic") not in ("AND", "OR"):
+                raise ValueError("Invalid transformation condition.")
+            if "sql" in condition:
+                check_transform_keys(condition, ("logic", "sql"))
+                if not isinstance(condition["sql"], str) or not condition["sql"].strip():
+                    raise ValueError("Enter a SQL predicate.")
+                continue
+            if kind == "FILTER":
+                raise ValueError("Filters require a SQL predicate.")
+            check_transform_keys(condition, ("logic", "left", "right"))
+            for field, branch in zip(("left", "right"), branches):
+                pair = condition.get(field)
+                if (not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(v, str) for v in pair)
+                        or pair[0] not in branch):
+                    raise ValueError("Select columns from the corresponding join inputs.")
+                source = sources[pair[0]]
+                column = dict(source["source_tables"][0], column_id=pair[1])
+                if column not in source["source_columns"]:
+                    source["source_columns"].append(column)
+        available[key] = set.union(*branches)
+    if len(available) > 1:
+        raise ValueError("Connect all transformation steps to one output.")
+    return list(sources.values())
+
+
 def validate_document(document):
     if not isinstance(document, dict) or not isinstance(document.get("domains"), list):
         raise ValueError("Architecture must contain a domains list.")
@@ -919,7 +988,8 @@ def validate_document(document):
         for layer_name in layer_order:
             layer = container.get("layers", {}).get(layer_name)
             for table in layer["tables"] if isinstance(layer, dict) else []:
-                for column in table["columns"]:
+                sources = transformation_sources(table.get("transformation", []))
+                for column in [*table["columns"], *sources]:
                     source_tables = column.get("source_tables", [])
                     source_columns = column.get("source_columns", [])
                     if not isinstance(source_tables, list) or not isinstance(source_columns, list):
